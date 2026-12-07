@@ -14,7 +14,7 @@ import assert from 'node:assert/strict';
 import pino from 'pino';
 import { z } from 'zod';
 
-import hybridSearch from '../../src/tools/hybrid_search.js';
+import hybridSearch, { searchArgumentRefusal } from '../../src/tools/hybrid_search.js';
 import recordQuery from '../../src/tools/record_query.js';
 import documentQuery from '../../src/tools/document_query.js';
 import documentUpdate from '../../src/tools/document_update.js';
@@ -202,7 +202,7 @@ test('hybrid_search trims internal metadata, drops contextText by default, deriv
           category: 'legal',
           tenantId: 't1',
           owner_id: 'u1',
-          model_type: 'PartnerDocument',
+          model_type: 'Document',
           rootFolderId: 'r1',
           folderId: 'f1',
         },
@@ -913,6 +913,24 @@ test('rag_ask calls inference.ragInference with correct args + aggregates answer
   assert.equal(body.answer, 'Hi.');
   assert.ok(body.searchResults);
   assert.ok(body.usage);
+});
+
+test('rag_ask forwards search.stopwords, and leaves it unset when not sent', async () => {
+  const s = spy();
+  const client = {
+    inference: {
+      ragInference: async (args: unknown) => {
+        s.record('ragInference', args);
+        return ragStream();
+      },
+    },
+  } as never;
+  const tool = ragAsk({ client, log });
+  await tool.handler({ query: 'salt and pepper', search: { mode: 'TEXT', stopwords: 'none' } }, {});
+  await tool.handler({ query: 'salt and pepper', search: { mode: 'TEXT' } }, {});
+  assert.equal(((s.calls[0].args as Record<string, unknown>).search as Record<string, unknown>).stopwords, 'none');
+  assert.equal(((s.calls[1].args as Record<string, unknown>).search as Record<string, unknown>).stopwords, undefined,
+    'no value: the API default (en) applies');
 });
 
 test('rag_ask passes retrieval scoping + instructions + temperature through to the SDK', async () => {
@@ -3081,6 +3099,20 @@ test('hybrid_search forwards textMode + minTextRelevance + requireComplete', asy
   assert.equal(a.requireComplete, true);
 });
 
+test('hybrid_search forwards stopwords, and leaves it unset when the agent does not send it', async () => {
+  const s = spy();
+  const client = {
+    search: { content: async (args: unknown) => { s.record('content', args); return { results: [] }; } },
+  } as never;
+  const tool = hybridSearch({ client, log });
+  await tool.handler({ query: 'salt and pepper', textMode: 'AND', stopwords: 'none' }, {});
+  await tool.handler({ query: 'salt and pepper', textMode: 'OR', stopwords: 'en' }, {});
+  await tool.handler({ query: 'salt and pepper', textMode: 'OR' }, {});
+  assert.equal((s.calls[0].args as Record<string, unknown>).stopwords, 'none');
+  assert.equal((s.calls[1].args as Record<string, unknown>).stopwords, 'en');
+  assert.equal((s.calls[2].args as Record<string, unknown>).stopwords, undefined, 'no value: the API default (en) applies');
+});
+
 // ── document_get: includeDownloadUrl ─────────────────────────────────────────
 
 test('document_get includeDownloadUrl returns a downloadUrl, independent of includeText', async () => {
@@ -3588,4 +3620,273 @@ test('record_query rejects list-mode selectors on a LOOKUP rather than ignoring 
   );
   assert.equal(r2.isError, true);
   assert.equal(s.calls.length, 0, 'neither may reach the SDK');
+});
+
+test('hybrid_search forwards sortBy and order, and defaults mode to TEXT when ordering', async () => {
+  const s = spy();
+  const client = {
+    search: {
+      content: async (args: unknown) => {
+        s.record('search.content', args);
+        return { results: [{ id: 'r1' }], totalResults: 1 };
+      },
+    },
+  } as never;
+  const tool = hybridSearch({ client, log });
+
+  const r = await tool.handler({ query: 'invoice', typeName: 'invoice', sortBy: 'amount', order: 'desc' }, {});
+  assert.ok(!r.isError);
+  const a = s.calls[0].args as Record<string, unknown>;
+  assert.equal(a.sortBy, 'amount');
+  assert.equal(a.order, 'desc');
+  assert.equal(a.mode, 'TEXT', 'an ordered search defaults to TEXT, the only mode the API takes with a query and sortBy');
+
+  // No sortBy keeps the HYBRID default and sends neither field.
+  await tool.handler({ query: 'q' }, {});
+  const plain = s.calls[1].args as Record<string, unknown>;
+  assert.equal(plain.mode, 'HYBRID');
+  assert.equal(plain.sortBy, undefined);
+  assert.equal(plain.order, undefined);
+});
+
+test('hybrid_search refuses an order without a sortBy, before calling the API', async () => {
+  const s = spy();
+  const client = { search: { content: async (args: unknown) => (s.record('search.content', args), { results: [] }) } } as never;
+  const r = await hybridSearch({ client, log }).handler({ query: 'q', order: 'desc' }, {});
+  assert.equal(r.isError, true);
+  assert.match(r.content[0]!.text, /'order' sets the direction of a 'sortBy' order/);
+  assert.equal(s.calls.length, 0);
+});
+
+test('hybrid_search schema: order takes asc or desc only, sortBy a non-empty string', () => {
+  const schema = z.object(hybridSearch({ client: {} as never, log }).inputSchema).strict();
+  assert.equal(schema.safeParse({ query: 'q', sortBy: 'amount', order: 'asc' }).success, true);
+  assert.equal(schema.safeParse({ query: 'q', sortBy: 'amount', order: 'up' }).success, false);
+  assert.equal(schema.safeParse({ query: 'q', sortBy: '' }).success, false);
+});
+
+test('hybrid_search forwards exactly the pre-existing arguments for a plain call', async () => {
+  const s = spy();
+  const client = { search: { content: async (args: unknown) => (s.record('search.content', args), { results: [] }) } } as never;
+  await hybridSearch({ client, log }).handler({ query: 'q', typeName: 'invoice', filters: { status: 'open' }, limit: 5 }, {});
+  const sent = Object.fromEntries(Object.entries(s.calls[0].args as Record<string, unknown>).filter(([, v]) => v !== undefined));
+  assert.deepEqual(sent, { query: 'q', mode: 'HYBRID', limit: 5, typeName: 'invoice', filters: { status: 'open' } });
+});
+
+test('hybrid_search: a blank query or typeName counts as none, as the API treats it', async () => {
+  const s = spy();
+  const client = { search: { content: async (args: unknown) => (s.record('search.content', args), { results: [] }) } } as never;
+  const tool = hybridSearch({ client, log });
+  for (const query of ['', '   ']) {
+    const r = await tool.handler({ query }, {});
+    assert.equal(r.isError, true, JSON.stringify(query));
+    assert.match(r.content[0]!.text, /'query' is required unless/);
+  }
+  assert.equal(s.calls.length, 0);
+  const ok = await tool.handler({ query: '  ', filters: { status: 'open' } }, {});
+  assert.ok(!ok.isError);
+  assert.equal((s.calls[0].args as Record<string, unknown>).query, undefined, 'a blank query is not sent');
+  for (const typeName of ['', '  ']) {
+    const r = await tool.handler({ sortBy: 'amount', typeName }, {});
+    assert.equal(r.isError, true);
+    assert.match(r.content[0]!.text, /pass 'typeName' with it/);
+  }
+  assert.equal(s.calls.length, 1);
+});
+
+test('hybrid_search: only a filter that narrows makes the query optional, by the API rule', async () => {
+  const s = spy();
+  const client = { search: { content: async (args: unknown) => (s.record('search.content', args), { results: [] }) } } as never;
+  const tool = hybridSearch({ client, log });
+  for (const filters of [{}, { status: '' }, { status: '  ' }, { tags: [] }, { tags: [[1]] }, { x: {} }, { context_id: 'c' }, { tenant_id: 't' }]) {
+    const r = await tool.handler({ filters }, {});
+    assert.equal(r.isError, true, JSON.stringify(filters));
+    assert.match(r.content[0]!.text, /'query' is required unless/);
+  }
+  assert.equal(s.calls.length, 0);
+  for (const filters of [{ status: 'open' }, { n: 0 }, { b: false }, { tags: ['', 'a'] }, { price: { $gte: 1 } }, { context_id: 'c', status: 'open' }]) {
+    const r = await tool.handler({ filters }, {});
+    assert.ok(!r.isError, JSON.stringify(filters));
+  }
+  assert.equal(s.calls.length, 6);
+});
+
+test('hybrid_search: a field sortBy must have the shape of a field id', async () => {
+  const s = spy();
+  const client = { search: { content: async (args: unknown) => (s.record('search.content', args), { results: [] }) } } as never;
+  const tool = hybridSearch({ client, log });
+  for (const sortBy of ['1amount', '-amount', 'a b', 'a.b', 'a:b', 'amount"']) {
+    const r = await tool.handler({ sortBy, typeName: 'invoice' }, {});
+    assert.equal(r.isError, true, sortBy);
+    assert.match(r.content[0]!.text, /sortBy must be 'distance' or a field id/);
+  }
+  assert.equal(s.calls.length, 0);
+  for (const sortBy of ['amount', '_due', 'due-date', 'A1']) {
+    assert.ok(!(await tool.handler({ sortBy, typeName: 'invoice' }, {})).isError, sortBy);
+  }
+});
+
+test('hybrid_search: mode with a sortBy and a query, as the API allows it', async () => {
+  const s = spy();
+  const client = { search: { content: async (args: unknown) => (s.record('search.content', args), { results: [] }) } } as never;
+  const tool = hybridSearch({ client, log });
+  const near = { at: { $near: { lat: 1, lon: 2, radiusMeters: 100 } } };
+  assert.ok(!(await tool.handler({ query: 'q', sortBy: 'distance', filters: near }, {})).isError);
+  assert.equal((s.calls[0].args as Record<string, unknown>).mode, 'TEXT', 'distance with a query and no mode is sent as TEXT');
+  const hybrid = await tool.handler({ query: 'q', sortBy: 'distance', filters: near, mode: 'HYBRID' }, {});
+  assert.equal(hybrid.isError, true);
+  assert.match(hybrid.content[0]!.text, /mode 'HYBRID' cannot be ordered/);
+  assert.ok(!(await tool.handler({ query: 'q', sortBy: 'amount', typeName: 'invoice', mode: 'TEXT' }, {})).isError);
+  assert.equal((s.calls[1].args as Record<string, unknown>).mode, 'TEXT');
+  assert.equal(s.calls.length, 2);
+});
+
+test('hybrid_search refuses locally what the search API would refuse with a 400, naming the arguments', async () => {
+  const s = spy();
+  const client = { search: { content: async (args: unknown) => (s.record('search.content', args), { results: [] }) } } as never;
+  const tool = hybridSearch({ client, log });
+  const near = { at: { $near: { lat: 1, lon: 2, radiusMeters: 100 } } };
+  const cases: Array<[Record<string, unknown>, RegExp]> = [
+    [{ query: 'q', sortBy: 'amount', typeName: 'invoice', mode: 'HYBRID' }, /runs in TEXT mode: mode 'HYBRID'/],
+    [{ query: 'q', sortBy: 'amount', typeName: 'invoice', mode: 'SEMANTIC' }, /mode 'SEMANTIC' cannot be ordered/],
+    [{ query: 'q', sortBy: 'amount' }, /pass 'typeName' with it/],
+    [{ query: 'q', sortBy: 'distance', filters: near, order: 'desc' }, /ascending only/],
+    [{ query: 'q', sortBy: 'distance' }, /needs a \$near filter/],
+    [{}, /'query' is required unless/],
+    [{ sortBy: 'distance' }, /needs a \$near filter/],
+  ];
+  for (const [args, re] of cases) {
+    const r = await tool.handler(args, {});
+    assert.equal(r.isError, true, JSON.stringify(args));
+    assert.match(r.content[0]!.text, re, JSON.stringify(args));
+  }
+  assert.equal(s.calls.length, 0, 'nothing reached the API');
+});
+
+test('hybrid_search with no query: ordered by a field, ordered by distance, or filtered only, as the API allows', async () => {
+  const s = spy();
+  const client = { search: { content: async (args: unknown) => (s.record('search.content', args), { results: [], totalResults: 0 }) } } as never;
+  const tool = hybridSearch({ client, log });
+  const near = { at: { $near: { lat: 1, lon: 2, radiusMeters: 100 } } };
+  for (const args of [{ sortBy: 'amount', typeName: 'invoice', order: 'desc' }, { sortBy: 'distance', filters: near }, { filters: { status: 'open' } }]) {
+    const r = await tool.handler(args, {});
+    assert.ok(!r.isError, JSON.stringify(args));
+  }
+  assert.equal(s.calls.length, 3);
+  assert.equal((s.calls[0].args as Record<string, unknown>).query, undefined);
+  const filterOnly = s.calls[2].args as Record<string, unknown>;
+  assert.ok(!('query' in filterOnly) || filterOnly.query === undefined, 'no query is sent');
+  assert.equal(filterOnly.mode, 'HYBRID', 'a filter-only call keeps the HYBRID default (the API runs it as a keyword-index search)');
+  assert.deepEqual(filterOnly.filters, { status: 'open' });
+  // With no query, distance needs no TEXT mode: any mode is accepted, and an explicit one is sent.
+  assert.equal(searchArgumentRefusal({ query: undefined, sortBy: 'distance', order: undefined, mode: 'HYBRID', typeName: undefined, filters: near, explicitMode: true }), undefined);
+});
+
+test('hybrid_search: an ordered result is not flagged textLegEmpty, and truncation keeps its first hits in order', async () => {
+  const big = 'x'.repeat(4000);
+  const hits = Array.from({ length: 12 }, (_, i) => ({ id: `r${i}`, chunkText: big, textScore: 0 }));
+  const client = { search: { content: async () => ({ results: hits, totalResults: 12 }) } } as never;
+  const r = await hybridSearch({ client, log }).handler({ query: 'q', sortBy: 'amount', typeName: 'invoice', limit: 12 }, {});
+  const body = parsedText(r) as { results: Array<{ id: string }>; textLegEmpty?: boolean; truncated?: boolean; hasMore?: boolean };
+  assert.equal(body.textLegEmpty, undefined);
+  assert.equal(body.truncated, true);
+  assert.equal(body.hasMore, true);
+  assert.deepEqual(body.results.map((h) => h.id), hits.slice(0, body.results.length).map((h) => h.id), 'a prefix of the order');
+  // An unordered TEXT search with every textScore 0 is still flagged.
+  const plain = await hybridSearch({ client: { search: { content: async () => ({ results: [{ id: 'a', textScore: 0 }] }) } } as never, log }).handler({ query: 'q', mode: 'TEXT' }, {});
+  assert.equal((parsedText(plain) as { textLegEmpty?: boolean }).textLegEmpty, true);
+});
+
+test('hybrid_search: a search with no query is not flagged textLegEmpty', async () => {
+  const zero = { results: [{ id: 'a', textScore: 0 }, { id: 'b', textScore: 0 }], totalResults: 2 };
+  const tool = hybridSearch({ client: { search: { content: async () => zero } } as never, log });
+  const near = { at: { $near: { lat: 1, lon: 2, radiusMeters: 100 } } };
+  for (const args of [{ filters: { status: 'open' } }, { filters: near }, { filters: { status: 'open' }, mode: 'TEXT' }]) {
+    const body = parsedText(await tool.handler(args, {})) as { textLegEmpty?: boolean; results: unknown[] };
+    assert.equal(body.results.length, 2);
+    assert.equal(body.textLegEmpty, undefined, JSON.stringify(args));
+  }
+});
+
+test('hybrid_search: the order check runs before the scope check, and the descriptions name the rules a model needs', async () => {
+  const tool = hybridSearch({ client: { search: { content: async () => ({ results: [] }) } } as never, log });
+  const r = await tool.handler({ query: 'q', order: 'desc', scope: 'org:a', scopeFilters: ['org:a'] }, {});
+  assert.match(r.content[0]!.text, /'order' sets the direction/);
+  const describe = (k: string) => (tool.inputSchema[k] as unknown as { description?: string }).description ?? '';
+  const sortBy = describe('sortBy');
+  for (const phrase of [/requires typeName/, /requires a \$near filter/, /HYBRID or SEMANTIC is refused/, /uniqueDocuments does not apply/, /incompleteResults:true/]) assert.match(sortBy, phrase);
+  assert.match(describe('requireComplete'), /instead of a result flagged incompleteResults/);
+  assert.match(describe('requireComplete'), /with filters and no query/);
+  assert.match(describe('mode'), /TEXT when sortBy is given/);
+  assert.match(describe('filters'), /\$near/);
+  assert.match(describe('filters'), /radiusMeters/);
+  assert.match(tool.description, /first hits, in result order/);
+});
+
+test('hybrid_search refuses the $near filters the API refuses: more than one, not alone in its map, a radius outside 1..2,000,000', async () => {
+  const s = spy();
+  const client = { search: { content: async (args: unknown) => (s.record('search.content', args), { results: [] }) } } as never;
+  const tool = hybridSearch({ client, log });
+  const at = (radiusMeters: unknown) => ({ $near: { lat: 1, lon: 2, radiusMeters } });
+  const cases: Array<[Record<string, unknown>, RegExp]> = [
+    [{ a: at(100), b: at(100) }, /At most one \$near filter/],
+    [{ a: { ...at(100), $eq: 'x' } }, /Filter 'a' cannot combine \$near with other operators/],
+    [{ a: at(0) }, /Filter 'a' \$near needs radiusMeters, a number from 1 to 2,000,000/],
+    [{ a: at(2_000_001) }, /radiusMeters, a number from 1 to 2,000,000/],
+    [{ a: at('100') }, /radiusMeters, a number from 1 to 2,000,000/],
+    [{ a: { $near: { lat: 1, lon: 2 } } }, /radiusMeters, a number from 1 to 2,000,000/],
+    [{ a: at(Number.POSITIVE_INFINITY) }, /radiusMeters, a number from 1 to 2,000,000/],
+  ];
+  for (const [filters, re] of cases) {
+    for (const extra of [{}, { query: 'q' }, { sortBy: 'distance' }]) {
+      const r = await tool.handler({ filters, ...extra }, {});
+      assert.equal(r.isError, true, JSON.stringify({ filters, extra }));
+      assert.match(r.content[0]!.text, re, JSON.stringify({ filters, extra }));
+    }
+  }
+  assert.equal(s.calls.length, 0, 'nothing reached the API');
+  for (const radius of [1, 2_000_000, 5000.5]) {
+    assert.ok(!(await tool.handler({ filters: { a: at(radius) } }, {})).isError, String(radius));
+  }
+  assert.equal(s.calls.length, 3);
+});
+
+test('hybrid_search: a blank typeName on a plain call is not sent', async () => {
+  const s = spy();
+  const client = { search: { content: async (args: unknown) => (s.record('search.content', args), { results: [] }) } } as never;
+  const tool = hybridSearch({ client, log });
+  for (const typeName of ['', '   ']) await tool.handler({ query: 'q', typeName }, {});
+  assert.deepEqual(s.calls.map((c) => (c.args as Record<string, unknown>).typeName), [undefined, undefined]);
+});
+
+test('hybrid_search: a null value, an object inside an array and a $near inside an array do not narrow', async () => {
+  const s = spy();
+  const client = { search: { content: async (args: unknown) => (s.record('search.content', args), { results: [] }) } } as never;
+  const tool = hybridSearch({ client, log });
+  for (const filters of [{ x: null }, { x: [{ a: 1 }] }, { x: [{ $near: { lat: 1, lon: 2, radiusMeters: 100 } }] }]) {
+    const r = await tool.handler({ filters }, {});
+    assert.equal(r.isError, true, JSON.stringify(filters));
+    assert.match(r.content[0]!.text, /'query' is required unless/, JSON.stringify(filters));
+  }
+  // A $near inside an array is not a $near either, so it does not satisfy sortBy 'distance'.
+  const d = await tool.handler({ sortBy: 'distance', filters: { x: [{ $near: { lat: 1, lon: 2, radiusMeters: 100 } }] } }, {});
+  assert.match(d.content[0]!.text, /needs a \$near filter/);
+  assert.equal(s.calls.length, 0);
+});
+
+test('hybrid_search: with no query, a field sortBy takes an explicit SEMANTIC or HYBRID mode, and distance takes order asc', async () => {
+  const s = spy();
+  const client = { search: { content: async (args: unknown) => (s.record('search.content', args), { results: [] }) } } as never;
+  const tool = hybridSearch({ client, log });
+  for (const mode of ['SEMANTIC', 'HYBRID']) {
+    const r = await tool.handler({ sortBy: 'amount', typeName: 'invoice', mode }, {});
+    assert.ok(!r.isError, mode);
+  }
+  assert.deepEqual(s.calls.map((c) => (c.args as Record<string, unknown>).mode), ['SEMANTIC', 'HYBRID'], 'the explicit mode is sent as given');
+  const near = { at: { $near: { lat: 1, lon: 2, radiusMeters: 100 } } };
+  const asc = await tool.handler({ sortBy: 'distance', filters: near, order: 'asc' }, {});
+  assert.ok(!asc.isError);
+  const sent = s.calls[2].args as Record<string, unknown>;
+  assert.equal(sent.sortBy, 'distance');
+  assert.equal(sent.order, 'asc');
 });

@@ -34,7 +34,9 @@
  * schema declares them) OR a single `value` (exactly a one-element `values` —
  * matches the first field, grouping by the rest). Supplying FEWER values than
  * the lookup declares is allowed — it returns records GROUPED by the fields
- * left unspecified, with `order` sorting *within* each group, not across them;
+ * left unspecified (per field: no value first, then each value in URL-encoded
+ * text order), the lookup's `sortBy` inside the innermost group, and
+ * `order=desc` reversing the whole result, groups included;
  * `sortFrom`/`sortTo` need every value to give a single overall window. A
  * composite field is exact-match only — `from`/`to`/`prefix` have no meaning
  * over several fields at once and are rejected locally.
@@ -117,8 +119,10 @@ const inputSchema = {
         '(e.g. field="status,area", values=["open","billing"]). Mutually exclusive with `value`; a ' +
         'single-element array is exactly `value` written uniformly. Supplying FEWER values than the ' +
         "lookup declares is allowed — as long as they're a leading run of its fields — and returns " +
-        'records grouped by the fields left unspecified; `order` then sorts within each group, not ' +
-        'across them. Record lookups only (not documents/users/entities).',
+        'records grouped by the fields left unspecified (for each: records with no value first, then one ' +
+        'group per value, compared as text, so 10 before 9); the lookup\'s sortBy orders records inside ' +
+        'the innermost group, and order=desc reverses the whole result, groups included. Record lookups ' +
+        'only (not documents/users/entities).',
     ),
   from: z
     .string()

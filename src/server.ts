@@ -111,6 +111,17 @@ export interface VectrosMCPServerOptions {
   ingestRoot?: string;
 }
 
+/**
+ * How a hosted, per-request server is built: the credential is opaque to this package (the host has already
+ * authenticated the caller and supplies the upstream credential), and nothing is read from the process environment.
+ * Used by `createRequestServer`; call that rather than passing this directly.
+ */
+export interface RequestScopedConstruction {
+  readonly requestScoped: true;
+  /** Accept a loopback API base URL (local development). Default false. */
+  readonly allowLoopbackBaseUrl?: boolean;
+}
+
 export class VectrosMCPServer {
   private readonly server: Server;
   private readonly log: Logger;
@@ -119,30 +130,51 @@ export class VectrosMCPServer {
   private readonly apiKey: string;
   private readonly environment: string;
   private readonly validateOnStart: boolean;
+  private readonly requestScoped: boolean;
 
-  constructor(opts: VectrosMCPServerOptions) {
-    this.log = opts.logger ?? createLogger();
+  constructor(opts: VectrosMCPServerOptions, construction?: RequestScopedConstruction) {
+    const requestScoped = construction?.requestScoped === true;
+    this.requestScoped = requestScoped;
+    // A request-scoped server takes its debug setting from the host's logger, never from the environment.
+    this.log = opts.logger ?? createLogger(requestScoped ? { debug: false } : {});
+    // Setup lines repeat on every request of a hosted server, so they are debug there.
+    const setup = (obj: object, msg: string) => (requestScoped ? this.log.debug(obj, msg) : this.log.info(obj, msg));
 
-    // Auth — parse + warn (fail-fast on malformed).
-    const keyInfo = parseApiKey(opts.apiKey);
-    warnOnSuboptimalKey(keyInfo, this.log);
-    this.log.info(
-      { keyPrefix: keyInfo.prefix, keyEnv: keyInfo.env },
-      'authenticated against Vectros',
-    );
+    let apiKey = opts.apiKey;
+    if (requestScoped) {
+      // The host supplies a credential it has already checked; its shape is the host's business, except that it must be
+      // something an Authorization header can carry. A value that cannot would surface as an error naming the value.
+      apiKey = typeof opts.apiKey === 'string' ? opts.apiKey.trim() : '';
+      if (apiKey.length === 0) throw new Error('createRequestServer needs the upstream credential for this request.');
+      if (!/^[\x21-\x7e]+$/.test(apiKey)) {
+        throw new Error('createRequestServer: the credential must be printable ASCII with no spaces or control characters.');
+      }
+    } else {
+      // Auth: parse and warn (fail fast on a malformed key).
+      const keyInfo = parseApiKey(opts.apiKey);
+      warnOnSuboptimalKey(keyInfo, this.log);
+      this.log.info(
+        { keyPrefix: keyInfo.prefix, keyEnv: keyInfo.env },
+        'authenticated against Vectros',
+      );
+    }
 
     // SDK client. Validate the base URL here too — the CLI entry
     // points validate before construction, but a programmatic embedder reaches
     // this directly; an unvalidated host would exfiltrate the API key via
     // /v1/ping. Throws InvalidBaseUrlError on a non-Vectros / insecure host.
     const environment = opts.apiBaseUrl ?? DEFAULT_ENVIRONMENT;
-    validateBaseUrl(environment, { warn: (m) => this.log.warn(m) });
-    const client = new VectrosClient({ token: opts.apiKey, environment });
+    // A request-scoped server never reads the insecure-base-URL opt-out from the environment: only a Vectros host over HTTPS.
+    validateBaseUrl(environment, {
+      warn: (m) => this.log.warn(m),
+      ...(requestScoped ? { allowInsecure: false, allowLoopback: construction?.allowLoopbackBaseUrl === true } : {}),
+    });
+    const client = new VectrosClient({ token: apiKey, environment });
 
     // Stash for connect-time validation.
-    this.apiKey = opts.apiKey;
+    this.apiKey = apiKey;
     this.environment = environment;
-    this.validateOnStart = opts.validateOnStart ?? true;
+    this.validateOnStart = opts.validateOnStart ?? !requestScoped;
 
     // Build the enabled tool set.
     const requested = opts.tools ?? [...TOOL_NAMES];
@@ -158,13 +190,15 @@ export class VectrosMCPServer {
       return factory({
         client,
         log: this.log,
-        apiKey: opts.apiKey,
+        apiKey,
         environment,
-        transport: opts.transport,
-        ingestRoot: opts.ingestRoot,
+        // A request-scoped server is always remote: document_ingest's filePath mode, which reads the server's own
+        // filesystem, is refused, and no ingest root is passed.
+        transport: requestScoped ? 'http' : opts.transport,
+        ingestRoot: requestScoped ? undefined : opts.ingestRoot,
       });
     });
-    this.log.info(
+    setup(
       { tools: this.tools.map((t) => t.name) },
       `${this.tools.length} tool(s) enabled`,
     );
@@ -185,11 +219,11 @@ export class VectrosMCPServer {
       return factory({
         client,
         log: this.log,
-        apiKey: opts.apiKey,
+        apiKey,
         environment,
       });
     });
-    this.log.info(
+    setup(
       { resources: this.resources.map((r) => r.name) },
       `${this.resources.length} resource(s) enabled`,
     );
@@ -271,7 +305,7 @@ export class VectrosMCPServer {
       }
       // See header comment on the ListToolsRequestSchema handler for
       // why this cast is needed.
-      return result as unknown as never;
+      return (this.requestScoped ? this.withoutCredential(result) : result) as unknown as never;
     });
 
     // Resources — only wire if any are registered. Skipping the
@@ -313,9 +347,10 @@ export class VectrosMCPServer {
           } as unknown as never;
         } catch (err) {
           this.log.warn(
-            { resource: resource.name, uri, err: String(err) },
+            { resource: resource.name, uri, err: this.requestScoped ? this.redact(String(err)) : String(err) },
             'resource read failed',
           );
+          if (this.requestScoped && err instanceof Error) throw new Error(this.redact(err.message));
           throw err;
         }
       });
@@ -337,7 +372,7 @@ export class VectrosMCPServer {
       await this.validateCredentials();
     }
     await this.server.connect(transport);
-    this.log.info({ transport: transport.constructor.name }, 'MCP server connected');
+    this.log[this.requestScoped ? 'debug' : 'info']({ transport: transport.constructor.name }, 'MCP server connected');
   }
 
   /**
@@ -367,6 +402,21 @@ export class VectrosMCPServer {
       );
       throw err;
     }
+  }
+
+  /**
+   * A request server's text with its credential replaced, so nothing it returns can carry the value. A value too short
+   * to be a credential (under 8 characters) would match ordinary text, so it is left alone.
+   */
+  private redact(text: string): string {
+    return this.apiKey.length >= 8 ? text.split(this.apiKey).join('[credential]') : text;
+  }
+
+  private withoutCredential(result: ToolResult): ToolResult {
+    return {
+      ...result,
+      content: result.content.map((c) => (c.type === 'text' && typeof c.text === 'string' ? { ...c, text: this.redact(c.text) } : c)),
+    } as ToolResult;
   }
 
   /** Close the underlying MCP Server. Idempotent. */

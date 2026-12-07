@@ -32,6 +32,8 @@ test('dist/index.js loads via CommonJS require()', () => {
       hasResourceNames: Array.isArray(mod.RESOURCE_NAMES),
       resourceCount: (mod.RESOURCE_NAMES || []).length,
       hasInvalidApiKeyError: typeof mod.InvalidApiKeyError === 'function',
+      hasCreateRequestServer: typeof mod.createRequestServer === 'function',
+      hasHandleHostedMcpRequest: typeof mod.handleHostedMcpRequest === 'function',
     };
     process.stdout.write(JSON.stringify(out));
   `;
@@ -47,6 +49,8 @@ test('dist/index.js loads via CommonJS require()', () => {
   assert.equal(out.hasResourceNames, true, 'RESOURCE_NAMES array exported (v0.2+)');
   assert.equal(out.resourceCount, 2, 'RESOURCE_NAMES has schemas + identity');
   assert.equal(out.hasInvalidApiKeyError, true, 'InvalidApiKeyError class exported');
+  assert.equal(out.hasCreateRequestServer, true, 'createRequestServer exported');
+  assert.equal(out.hasHandleHostedMcpRequest, true, 'handleHostedMcpRequest exported');
 });
 
 test('dist/index.js exposes correct TOOL_NAMES via CJS', () => {

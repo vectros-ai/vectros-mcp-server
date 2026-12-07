@@ -16,6 +16,7 @@
  * or by configuring it in claude_desktop_config.json — see README.
  */
 export { VectrosMCPServer, type VectrosMCPServerOptions } from './server.js';
+export { createRequestServer, handleHostedMcpRequest, type RequestServerOptions, type HandleRequestOptions } from './hosted.js';
 export { createStdioTransport } from './transport/stdio.js';
 export { createLogger, type Logger } from './log.js';
 export { InvalidApiKeyError, type KeyPrefix, type KeyEnv } from './auth.js';

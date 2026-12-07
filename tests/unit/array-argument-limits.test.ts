@@ -165,6 +165,7 @@ test('record_batch_write: an item with more scopes than the API allows is refuse
 test('hybrid_search and rag_ask: scopeFilters accepts the API maximum and refuses more', () => {
   const hs = z.object(shapeOf('hybrid_search')).strict();
   const filters = (n: number) => Array.from({ length: n }, (_, i) => `ns${i}:v`);
+  assert.equal(MAX_SCOPE_FILTERS, 50, 'the API maximum (0.52.0)');
   assert.equal(hs.safeParse({ query: 'q', scopeFilters: filters(MAX_SCOPE_FILTERS) }).success, true);
   const over = hs.safeParse({ query: 'q', scopeFilters: filters(MAX_SCOPE_FILTERS + 1) });
   assert.equal(over.success, false);

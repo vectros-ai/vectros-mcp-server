@@ -238,8 +238,8 @@ resolves to its main repo's `.mcp.json` — add and open from the same project.
 
 | Tool | What it does |
 |---|---|
-| `hybrid_search` | Hybrid BM25 + dense search across the tenant's indexed content (records + documents). Narrow by ownership (`scope` for one dimension, `scopeFilters` for several at once — e.g. one client within one org), folder, type, metadata filters, a created date window, and keyword-precision (`textMode`) / relevance floors. Returns the indexed projection of each hit. |
-| `rag_ask` | Ask a question grounded against the indexed corpus. Scope retrieval through `search` (ownership — `search.scope` or multi-dimension `search.scopeFilters` — / folder / type / metadata filters / date window) and steer generation (`instructions`, and `temperature` for the models that accept one). Streaming generation aggregated; progress notifications keep the call alive for the generation window. Optional `providerAlias` routes one call through your own model provider (see below). |
+| `hybrid_search` | Hybrid BM25 + dense search across the tenant's indexed content (records + documents). Narrow by ownership (`scope` for one dimension, `scopeFilters` for several at once: one client within one org, or one namespace repeated to mean any of its values, up to 50 entries (API 0.52.0 or later)), folder, type, metadata filters (including a geo field's `$near`, by a point or by an address; the address form needs the current version of the account's Geocoding waiver), a created date window, and keyword precision (`textMode`, and `stopwords` to keep common English words in an `OR` or `AND` query) / relevance floors. Order by a number or date field of `typeName`, or by distance, with `sortBy` and `order` instead of relevance; with `sortBy` or `filters`, `query` is optional. Returns the indexed projection of each hit. |
+| `rag_ask` | Ask a question grounded against the indexed corpus. Scope retrieval through `search` (ownership — `search.scope` or multi-dimension `search.scopeFilters` — / folder / type / metadata filters / date window; `search.stopwords` for `TEXT` mode retrieval) and steer generation (`instructions`, and `temperature` for the models that accept one). Streaming generation aggregated; progress notifications keep the call alive for the generation window. Optional `providerAlias` routes one call through your own model provider (see below). |
 | `document_ask` | Ask a question grounded against a single document. Same aggregation + progress-notification shape as `rag_ask`, including the optional `providerAlias`. |
 
 **Records** (structured, schema-validated data)
@@ -279,7 +279,7 @@ resolves to its main repo's `.mcp.json` — add and open from the same project.
 | Tool | What it does |
 |---|---|
 | `current_identity` | Describe the credential: tenantId, environment, principalType, principalKeyId, principalLabel, and (for scoped credentials) allowedActions + dataScope. Does **not** include `granted_capabilities` (`member-lifecycle` / `forensic-read` / `context-directory-read` / `delegate-mint`, as of API 0.40.0, joined by `delegate-principal-stamp` in 0.42.0, `trigger-control-plane-grant` in 0.44.0, and `public-publish` and `script-egress-declare` in 0.50.0, and `write-policy-declare` in 0.51.0) — a separate reach dimension a scope clause can carry that `/v1/ping` doesn't report, so allowedActions + dataScope may understate a credential's true reach. Also reports this server's own version and the bundled SDK version (`mcpServerVersion`, `sdkVersion`). |
-| `lookup_principal` | Resolve a user, or an identity entity in a namespace (`org`/`client`/any namespace you registered), by your own `externalId` (→ its Vectros UUID, for the ownership filters) or by a schema lookup field. Pass `contextId` to target a specific app context for a context-owned namespace. Read-only. |
+| `lookup_principal` | Resolve a user, or an identity entity in a namespace (a namespace registered in the app context, `org` and `client` included), by your own `externalId` (→ its Vectros UUID, for the ownership filters) or by a schema lookup field. Pass `contextId` to target a specific app context for a context-owned namespace. Read-only. |
 | `version_history` | Read the audit/version trail (CREATE/UPDATE/DELETE, with actor + diff) for one record or document. Read-only. |
 
 **Agents** (run the stored agents of your app context; defining or changing an agent is done through the API)
@@ -306,9 +306,10 @@ decide whether a call can start a run at all:
    `agents:r` can list agents but not run them.
 2. **Agent runs must be switched on for your tenant by an account owner.** Otherwise `agent_run` returns `403` with
    `errorCode: AGENT_RUNS_NOT_ENABLED`.
-3. **The platform's run limits apply.** It limits how many runs one credential has in progress at once and how much
-   budget they hold together; a call over either returns `429`. One MCP server runs on one credential, so all of its
-   clients' concurrent `agent_run` calls share those limits.
+3. **The platform's run limits apply.** How many runs can be in progress at once depends on your plan, in each
+   environment (live and test) and per user; a call over a limit returns `429` (`CONCURRENT_RUN_CAP`). The budget the runs in progress hold together is
+   limited too (`429` `RUN_HOLD_CAP`). One MCP server runs on one credential, so all its clients' concurrent
+   `agent_run` calls share those limits. `GET /v1/usage` shows the limits in force.
 
 To leave `agent_run` out of a server, set `VECTROS_MCP_TOOLS` to the tools you **do** want: it is an allow-list (the
 server registers only the tools it names), not an exclusion list. For example, a server that can find and read
@@ -528,6 +529,61 @@ const server = new VectrosMCPServer({
 });
 await server.connect(createStdioTransport());
 ```
+
+### Serving the tools from your own host, per request
+
+A host that authenticates its own callers (a gateway, a hosted connector) can answer each MCP request with a fresh
+server under the Vectros credential it chose for that caller. `handleHostedMcpRequest` builds the server and a
+stateless Streamable HTTP transport for the request, and closes both when the response ends:
+
+```ts
+import { createServer, type IncomingMessage } from 'node:http';
+import { handleHostedMcpRequest } from '@vectros-ai/mcp-server';
+
+// Your own authentication: map the caller to the Vectros credential its requests run under, or undefined.
+const credentialsByCaller = new Map<string, string>([['caller-token-1', process.env.VECTROS_KEY_FOR_CALLER_1 ?? '']]);
+function credentialForCaller(req: IncomingMessage): string | undefined {
+  const token = req.headers.authorization?.replace(/^Bearer /, '');
+  return token ? credentialsByCaller.get(token) || undefined : undefined;
+}
+
+createServer((req, res) => {
+  const credential = credentialForCaller(req);
+  if (!credential) {
+    res.writeHead(401).end();
+    return;
+  }
+  handleHostedMcpRequest(req, res, { credential, tools: ['hybrid_search', 'rag_ask'] }).catch((err) => {
+    console.error('MCP request failed', err);
+    if (!res.headersSent) res.writeHead(500);
+    res.end();
+  });
+}).listen(8080);
+```
+
+The options (`createRequestServer` takes the same ones, less `parsedBody`, and returns the server unconnected):
+
+| Option | Meaning |
+|---|---|
+| `credential` | Required. The Vectros credential this request runs under. Surrounding whitespace is trimmed; the rest must be printable ASCII with no spaces. |
+| `tools` | The tools to serve. Default: all of them, including the ones that write and delete (`record_delete`, `document_delete`, `folder_delete`, …), so name the ones you want. |
+| `resources` | The resources to serve. Default: all of them. |
+| `apiBaseUrl` | The Vectros API. Default `https://api.vectros.ai`; only a Vectros host over HTTPS is accepted. |
+| `allowLoopbackBaseUrl` | Also accept a loopback `apiBaseUrl` (`localhost`, `127.0.0.1`, `::1`), for local development. Default `false`. |
+| `logger` | A pino-compatible logger. Default: a shared logger at level `info` writing to stderr. |
+| `parsedBody` | The request body, if your host already read it. A body parser that consumed the stream must pass it here, or the request waits for a body that never comes. |
+
+A server built this way reads nothing from the process environment and keeps nothing between requests:
+
+- It is a remote server, so `document_ingest` takes `text` and refuses `filePath`.
+- It makes no credential check on start. A tool result or an error never carries the credential (one of 8 or more
+  characters; anything shorter is not a credential and would match ordinary text).
+- It ignores the `VECTROS_ALLOW_INSECURE_BASE_URL` opt-out.
+- Only `POST` is served. Any other method is answered `405`: a stateless server keeps no event stream or session.
+  The transport answers a malformed body `400`, a wrong `Accept` `406`, a wrong `Content-Type` `415`, and a body over
+  4 MiB `413`.
+- Checking the request's `Host` and `Origin` (DNS-rebinding protection), like authenticating the caller, is your
+  host's job.
 
 ## What this server deliberately doesn't expose
 

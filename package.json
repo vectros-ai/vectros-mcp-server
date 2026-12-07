@@ -1,6 +1,6 @@
 {
   "name": "@vectros-ai/mcp-server",
-  "version": "0.21.0",
+  "version": "0.23.0",
   "mcpName": "io.github.vectros-ai/mcp-server",
   "description": "MCP server exposing Vectros hybrid search, structured records, and RAG/document-ask to MCP-aware desktop agents (Claude Desktop, Cursor, Code, Cline, Continue, VS Code).",
   "license": "Apache-2.0",
@@ -36,9 +36,10 @@
   },
   "scripts": {
     "build": "tsup",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
     "test:unit": "node --test --test-isolation=none --test-concurrency=1 --import tsx tests/unit/*.test.ts",
     "test:integration": "node --test --test-isolation=none --test-concurrency=1 --import tsx tests/integration/*.test.ts",
-    "test": "npm run test:unit && npm run test:integration",
+    "test": "npm run typecheck && npm run test:unit && npm run test:integration",
     "lint": "eslint .",
     "clean": "rm -rf dist"
   },
@@ -51,14 +52,14 @@
     "claude-desktop"
   ],
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.0.0",
+    "@modelcontextprotocol/sdk": "^1.10.2",
     "pino": "^9.0.0",
     "zod": "^4.6.6"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.4",
     "@types/node": "^20.0.0",
-    "@vectros-ai/sdk": "0.51.0-staging.8755d08b",
+    "@vectros-ai/sdk": "0.52.0-staging.40d2c6cc",
     "eslint": "^9.39.4",
     "globals": "^15.14.0",
     "tsup": "^8.0.0",

@@ -115,7 +115,8 @@ const documentGet: ToolFactory = ({ client, log }) => ({
     '(capped at ~8K tokens; `truncated: true` flag if cut). Text is available for every text-ingested ' +
     'document and for file-ingested documents unless they were uploaded with `storeText: false` (extracted ' +
     'text discarded after indexing) or no text could be extracted from the file (`extraction.outcome` other ' +
-    'than OK/TRUNCATED, e.g. a scanned page, or NOT_EXTRACTED for audio, video, an image or an archive), and never for a document of a public-media type (an image) — then `textAvailable: false` is set; for a file-backed document the file can be fetched with `includeDownloadUrl` (for an image, a private copy of the processed image). ' +
+    'than OK/TRUNCATED, e.g. a scanned page, NOT_EXTRACTED for audio, video, an image, an archive or a file over 51,000,000 bytes, ' +
+    'or CUT_SHORT when reading was stopped at its time or memory limit before any text was read), and never for a document of a public-media type (an image) — then `textAvailable: false` is set; for a file-backed document the file can be fetched with `includeDownloadUrl` (for an image, a private copy of the processed image). ' +
     'Pass `includeDownloadUrl: true` to also ' +
     'get a short-lived presigned `downloadUrl` for the file (file-backed documents only). ' +
     'Returns the full document metadata, including its lifecycle `status` (ACTIVE, or ARCHIVED when ' +
@@ -123,7 +124,8 @@ const documentGet: ToolFactory = ({ client, log }) => ({
     '`indexStatus` is FAILED the response also carries `indexFailure` with a machine-readable `code` telling ' +
     'you whether the content is still findable — e.g. TEXT_INDEX_FAILED / VECTOR_LIMIT_EXCEEDED (one leg ' +
     'still serves it) vs INDEXING_FAILED (not findable by search at all). Branch on `code`, not on the message.' +
-    ' An `INDEXED` item can also carry `indexFailure` with code LOCATION_NOT_INDEXED: a value in one of its `geo` fields is not a valid point, so it was indexed without that location and a location search does not find it.',
+    ' An `INDEXED` item can also carry `indexFailure` with code LOCATION_NOT_INDEXED: a value in one of its `geo` fields is not a valid point, so it was indexed without that location and a location search does not find it.' +
+    ' A document can also carry `indexFailure` with code SUBSCRIPTION_LIMIT_EXCEEDED beside any `indexStatus`: its latest uploaded file was refused because its upload price did not fit within the account\'s remaining limit, so the earlier content (if any) is unchanged.',
   inputSchema,
   // A pure read — never creates, modifies, or deletes anything server-side.
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },

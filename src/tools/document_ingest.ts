@@ -282,7 +282,9 @@ const inputSchema = {
         'signed for this type as the server stores it (normalized, so it can differ from the type you give). The tool sends ' +
         'the stored type. It does not decide extraction: text is extracted from document formats (text, CSV, Markdown, JSON, YAML, HTML, XML, PDF, RTF, Office, ' +
         'OpenDocument, EPUB, e-mail), detected from the file\'s content. Audio, video, images and archives are stored ' +
-        'but not read: their extraction.outcome is NOT_EXTRACTED.',
+        'but not read: their extraction.outcome is NOT_EXTRACTED, as is any file over 51,000,000 bytes. Over 51,000,000 bytes, ' +
+        'the API refuses (400) a file whose type is a document format or unrecognized: set fileType for an image, audio, video ' +
+        'or archive file whose extension does not say what it is.',
     ),
 
   // Common (both modes):
@@ -602,7 +604,7 @@ export default documentIngest;
 /**
  * The headers a presigned upload URL requires, as named by the upload response.
  *
- * A bound upload (one that sent `size`) is signed for an exact `Content-Type` and length, and the response's `requiredHeaders` map
+ * Every upload sends `size`, so the URL is signed for an exact `Content-Type` and length, and the response's `requiredHeaders` map
  * carries every header the PUT must send, the `Content-Type` among them (the media type in its stored form, which can differ from the
  * `fileType` sent). The platform can also bake an S3 conditional-write precondition (for example `If-None-Match: *`, which makes the
  * URL single-use) into the signature. A PUT that omits one of these, or changes its value, fails signature validation with a 403

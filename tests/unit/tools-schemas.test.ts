@@ -103,9 +103,42 @@ test('hybrid_search accepts full args', () => {
   assert.ok(r.success);
 });
 
-test('hybrid_search rejects empty query', () => {
-  const r = validate('hybrid_search', { query: '' });
-  assert.ok(!r.success);
+test('hybrid_search: the filters description shows $near by an address as well as by a point (SDK 0.52.0)', () => {
+  const d = String(descriptionOf(tools.hybrid_search.inputSchema.filters));
+  assert.match(d, /"lat":47\.6/, 'the point form stays');
+  assert.match(d, /"address":/, 'the address form is shown');
+  assert.match(d, /typeName/, 'it says the address form needs typeName');
+  assert.match(d, /resolvedNear/, 'and what the result carries');
+  assert.match(d, /Geocoding waiver/, 'and that the address form needs the Geocoding waiver');
+  assert.match(d, /GEOCODING_WAIVER_V2_REQUIRED/, 'naming the refusal an agent will see');
+  assert.ok(validate('hybrid_search', { query: 'q', typeName: 'shop', filters: { location: { $near: { address: 'Lisbon', radiusMeters: 2000 } } } }).success);
+});
+
+test('rag_ask: search.stopwords takes en or none, exactly as the RAG search block does', () => {
+  assert.ok(validate('rag_ask', { query: 'q', search: { stopwords: 'en' } }).success);
+  assert.ok(validate('rag_ask', { query: 'q', search: { stopwords: 'none' } }).success);
+  for (const bad of ['EN', 'None', 'fr', '']) {
+    assert.ok(!validate('rag_ask', { query: 'q', search: { stopwords: bad } }).success, `stopwords '${bad}' is refused`);
+  }
+});
+
+test('hybrid_search: stopwords takes en or none, exactly as POST /v1/search does', () => {
+  assert.ok(validate('hybrid_search', { query: 'q', stopwords: 'en' }).success);
+  assert.ok(validate('hybrid_search', { query: 'q', stopwords: 'none' }).success);
+  for (const bad of ['EN', 'None', 'fr', '', 'true']) {
+    assert.ok(!validate('hybrid_search', { query: 'q', stopwords: bad }).success, `stopwords '${bad}' is refused`);
+  }
+  assert.ok(!validate('hybrid_search', { query: 'q', stopwords: true }).success, 'a boolean is refused');
+  const json = zodShapeToJsonSchema(tools.hybrid_search.inputSchema) as { properties: Record<string, { enum?: string[] }> };
+  assert.deepEqual(json.properties.stopwords.enum, ['en', 'none'], 'the published input schema lists both values');
+});
+
+test('hybrid_search: query is optional in the schema, and a blank query is left to the handler', () => {
+  assert.ok(validate('hybrid_search', { sortBy: 'amount', typeName: 'invoice' }).success, 'sortBy and typeName with no query');
+  assert.ok(validate('hybrid_search', { query: '' }).success, 'the handler treats a blank query as none');
+  const json = zodShapeToJsonSchema(tools.hybrid_search.inputSchema) as { required?: string[]; properties: Record<string, unknown> };
+  assert.ok('query' in json.properties);
+  assert.ok(!(json.required ?? []).includes('query'), 'query is not required in the published JSON schema');
 });
 
 test('hybrid_search accepts limit up to the API max (50) + offset for pagination', () => {
@@ -833,16 +866,17 @@ test('hybrid_search warns that a pre-enforcement archived item can still be retu
 test('the date-window params are described as CREATION time — the platform contract', () => {
   // Two different fields, not to be conflated:
   //   • a hit's RETURNED createdAt is the search-index timestamp (later for a re-indexed item);
-  //   • the createdAfter/createdBefore FILTERS are documented "created at or after" and the
-  //     platform deliberately preserves that — the time-window filter uses the row's true, unchanging
-  //     createdAt for anything past its first index, and only borrows the index time AT first
-  //     index as a bounded clock-skew allowance.
+  //   • the createdAfter/createdBefore FILTERS are documented "created at or after", and every search
+  //     leg judges the row's true, unchanging createdAt, allowing 30 seconds either way for clock skew.
+  //     There is no index-time exception for an item's first index: the descriptions must not claim one.
   // Describing the filters as index-time would be backwards for exactly the re-index case.
   // Assert the contract.
   const hs = tools.hybrid_search.inputSchema as Record<string, z.ZodTypeAny>;
   for (const f of ['createdAfter', 'createdBefore']) {
     const d = hs[f]!.description ?? '';
     assert.match(d, /CREATED/, `${f} must state the creation-time contract`);
+    assert.doesNotMatch(d, /FIRST index|first-index|moment it was indexed/i, `${f} must not claim the removed first-index allowance`);
+    assert.match(d, /30.second/, `${f} states the clock-skew allowance`);
     assert.doesNotMatch(
       d,
       /do not read this as a source-creation filter|search index's own timestamp/,
@@ -852,6 +886,7 @@ test('the date-window params are described as CREATION time — the platform con
   const ra = tools.rag_ask.inputSchema as Record<string, z.ZodTypeAny>;
   const searchShape = (ra.search as z.ZodOptional<z.ZodObject<z.ZodRawShape>>).unwrap().shape;
   assert.match(descriptionOf(searchShape.createdAfter) ?? '', /CREATED/);
+  assert.doesNotMatch(descriptionOf(searchShape.createdAfter) ?? '', /FIRST index|index time instead/i, 'rag_ask: no first-index claim');
 
   // The hit-level field keeps the index-time note — that one IS index time.
   assert.match(tools.hybrid_search.description, /index/i);

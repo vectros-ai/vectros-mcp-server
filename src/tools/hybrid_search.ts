@@ -62,18 +62,37 @@ function reshapeHit(hit: Record<string, unknown>, includeContext: boolean): Reco
 }
 
 const inputSchema = {
-  query: z.string().min(1, 'query must be non-empty').describe('Natural-language or keyword query.'),
+  query: z
+    .string()
+    .optional()
+    .describe(
+      'Natural-language or keyword query. Required unless `filters` holds a narrowing filter or `sortBy` names a field: ' +
+        'with no query, the matches of the filters come in sortBy order (or nearest first with a $near filter, or a fixed ' +
+        'order). A blank query counts as no query. A filter narrows only with a value: "", a blank string or [] does ' +
+        'not, nor does a filter on context_id or tenant_id. A search with no query is a keyword-index search, so content ' +
+        'indexed for semantic search only is not found.',
+    ),
   mode: z
     .enum(['HYBRID', 'TEXT', 'SEMANTIC'])
     .optional()
-    .describe('HYBRID (BM25 + dense, default), TEXT (BM25 only), or SEMANTIC (dense only).'),
+    .describe('HYBRID (BM25 + dense), TEXT (BM25 only), or SEMANTIC (dense only). Default: HYBRID, or TEXT when sortBy is given.'),
   textMode: z
     .enum(['OR', 'AND', 'PHRASE'])
     .optional()
     .describe(
       'Keyword-match precision for the BM25 leg (TEXT/HYBRID modes). OR = any term (broad recall), ' +
         'AND = all terms (higher precision), PHRASE = contiguous phrase. Default: PHRASE (slop 3) in HYBRID, ' +
-        'OR in TEXT. (The advanced raw-query COMPLEX mode is intentionally not exposed here.)',
+        'OR in TEXT. OR and AND leave common English words (and, the, of, to...) out of the query unless stopwords is ' +
+        '"none"; PHRASE always keeps every word. (The advanced raw-query COMPLEX mode is intentionally not exposed here.)',
+    ),
+  stopwords: z
+    .enum(['en', 'none'])
+    .optional()
+    .describe(
+      'Whether common English words (stopwords such as and, the, of and to) are dropped from the keyword query when ' +
+        'textMode is OR or AND. "en", the default, drops them, so a word like "and" neither widens an OR match nor is ' +
+        'required by an AND match; a query made only of stopwords is searched as sent. "none" keeps every word. PHRASE ' +
+        'always keeps every word, and the semantic leg always searches the whole query.',
     ),
   limit: z
     .number()
@@ -111,7 +130,15 @@ const inputSchema = {
     .describe(
       'Field-level metadata filters (AND-combined). Value = scalar (equality), array (OR-set), or ' +
         'operator map: $eq/$ne/$gt/$gte/$lt/$lte (scalar) or $in/$nin (array). ' +
-        'e.g. {"status":"open"} or {"price":{"$gte":100,"$lte":500}}.',
+        'e.g. {"status":"open"} or {"price":{"$gte":100,"$lte":500}}. A geo field takes $near, alone in its map and at ' +
+        'most once per search: {"location":{"$near":{"lat":47.6,"lon":-122.3,"radiusMeters":5000}}} keeps content within ' +
+        'radiusMeters (1 to 2,000,000) of the point, and each hit then carries distanceMeters. In place of lat and lon, ' +
+        '$near takes an address: {"location":{"$near":{"address":"10 Downing St, London","radiusMeters":2000}}}. It needs ' +
+        'typeName (the field must be a geo field of that type); the result then carries resolvedNear (the point the ' +
+        'address was looked up to, and the location provider\'s attribution). Looking up an address not looked up recently ' +
+        'costs 1 credit, found or not. The address form needs the current version of the account\'s Geocoding waiver: until ' +
+        'it is signed, such a ' +
+        'search is refused (400 GEOCODING_WAIVER_V2_REQUIRED).',
     ),
   // Ownership.
   userId: z.string().optional().describe('Restrict to content owned by this user (Vectros UUID).'),
@@ -122,7 +149,7 @@ const inputSchema = {
       'Restrict to content carrying this scope value, in `namespace:value` form (e.g. "org:<uuid>", ' +
         '"client:<uuid>", "group:eng-team"). `org` and `client` are reserved namespace names, ' +
         'registered like any other; others are namespaces you registered yourself. ' +
-        'Mutually exclusive with `scopeFilters` — use this for ONE dimension.',
+        'Mutually exclusive with `scopeFilters` — use this for ONE value.',
     ),
   scopeFilters: z
     .array(z.string())
@@ -130,11 +157,14 @@ const inputSchema = {
     .max(MAX_SCOPE_FILTERS, `scopeFilters accepts at most ${MAX_SCOPE_FILTERS} entries`)
     .optional()
     .describe(
-      'Restrict to content matching ALL of these scope values — one per namespace — for a credential ' +
-        'whose access spans more than one ownership dimension. e.g. ["org:<uuid>", "client:<uuid>"] narrows ' +
-        'to one specific client WITHIN one specific org, which `scope` alone cannot express. Same ' +
-        '`namespace:value` form as `scope`; naming the same namespace twice is rejected. Mutually ' +
-        'exclusive with `scope` — use `scope` for a single dimension.',
+      'Restrict to content matching ALL of these scope values. e.g. ["org:<uuid>", "client:<uuid>"] narrows ' +
+        'to one specific client WITHIN one specific org, which `scope` alone cannot express. One namespace may be ' +
+        'named more than once, meaning any of its values: ["org:a", "org:b", "org:c"] searches content in any of ' +
+        'those orgs (a credential with access to many scope values can name the ones to search; a semantic or hybrid ' +
+        'search then sends only those when that costs fewer conditions, so it can stay within the search index\'s 100 ' +
+        'conditions). A value named twice, or a second ' +
+        'namespace named more than once, is rejected; at most 50 entries. Same `namespace:value` form as `scope`. ' +
+        'Mutually exclusive with `scope` — use `scope` for a single value. Needs API 0.52.0 or later.',
     ),
   // Date window.
   createdAfter: z
@@ -142,17 +172,16 @@ const inputSchema = {
     .optional()
     .describe(
       "Restrict to content CREATED at/after this ISO 8601 UTC timestamp — the item's own creation time, " +
-        'which does NOT move when the item is later re-indexed. One bounded exception: an item matched on ' +
-        'its FIRST index may be checked against the moment it was indexed instead, a small allowance for ' +
-        'clock skew between creating and indexing it. Do not confuse this with a hit\'s returned ' +
+        'which does NOT move when the item is later re-indexed; 30 seconds either way are allowed for clock skew ' +
+        'between your clock and the server\'s. Do not confuse this with a hit\'s returned ' +
         '`createdAt`, which is the index timestamp and can be later — see the tool description.',
     ),
   createdBefore: z
     .string()
     .optional()
     .describe(
-      'Restrict to content CREATED at/before this ISO 8601 UTC timestamp — same creation-time basis, and ' +
-        'the same first-index allowance, as createdAfter.',
+      'Restrict to content CREATED at/before this ISO 8601 UTC timestamp — the same creation-time basis, and ' +
+        'the same 30-second clock-skew allowance, as createdAfter.',
     ),
   // Relevance tuning.
   minSimilarity: z
@@ -184,9 +213,89 @@ const inputSchema = {
     .optional()
     .describe(
       'When true, fail closed (HTTP 503) if a search backend is unavailable rather than silently returning ' +
-        'partial/degraded results. Default false (degrade to the surviving engine; the result still flags degraded).',
+        'partial/degraded results. Default false (degrade to the surviving engine; the result still flags degraded). ' +
+        'It also returns a 503 instead of a result flagged incompleteResults: a search with sortBy, or with filters and no query.',
     ),
+  // Ordering.
+  sortBy: z
+    .string()
+    .min(1)
+    .optional()
+    .describe(
+      'Order results by a field instead of relevance: the id of a filterable, non-sensitive number or date field of ' +
+        '`typeName` (sortBy then requires typeName), or "distance" (nearest first; requires a $near filter on a geo ' +
+        'field). A field id is letters, digits, _ and -, not starting with a digit or -; names the platform keeps for ' +
+        'itself are refused by the API, not by this tool. With a query, an ordered search runs in TEXT mode: mode defaults to TEXT, and HYBRID or SEMANTIC is ' +
+        'refused. A TEXT search does not find content indexed for semantic search only. Items without a value come ' +
+        'last. An ordered search returns at most one result per item (uniqueDocuments does not apply), and puts at ' +
+        'most 2,000 matches in order (with a query, the most relevant); when more match, the result carries ' +
+        'incompleteResults:true and items that belong earlier may be missing.',
+    ),
+  order: z
+    .enum(['asc', 'desc'])
+    .optional()
+    .describe('Direction of a sortBy field order: "asc" (default) or "desc". "distance" is ascending only. Requires sortBy.'),
 };
+
+// A filter counts only when it narrows the search, by the API's rule: a non-blank string, a number or boolean, an array
+// holding one of those, or a non-empty operator map. context_id and tenant_id do not count: every search applies them.
+const narrows = (v: unknown): boolean => {
+  if (typeof v === 'string') return v.trim() !== '';
+  if (typeof v === 'number' || typeof v === 'boolean') return true;
+  if (Array.isArray(v)) return v.some((item) => !Array.isArray(item) && !(typeof item === 'object' && item !== null) && narrows(item));
+  if (typeof v === 'object' && v !== null) return Object.keys(v).length > 0;
+  return false;
+};
+const hasFilter = (filters: Record<string, unknown> | undefined): boolean =>
+  Object.entries(filters ?? {}).some(([k, v]) => k !== 'context_id' && k !== 'tenant_id' && narrows(v));
+// The shape the API takes for a field id (the same shape as a filter key).
+const FIELD_ID = /^[A-Za-z_][A-Za-z0-9_-]*$/;
+const hasNear = (filters: Record<string, unknown> | undefined): boolean =>
+  Object.values(filters ?? {}).some((v) => typeof v === 'object' && v !== null && !Array.isArray(v) && '$near' in v);
+
+/** Why the `$near` filters break the API's rules (at most one, alone in its map, a radius of 1 to 2,000,000 m), if they do. */
+function nearRefusal(filters: Record<string, unknown> | undefined): string | undefined {
+  const near = Object.entries(filters ?? {}).filter(([, v]) => typeof v === 'object' && v !== null && !Array.isArray(v) && '$near' in v);
+  if (near.length > 1) return "At most one $near filter is allowed per search.";
+  for (const [key, v] of near) {
+    const ops = v as Record<string, unknown>;
+    if (Object.keys(ops).length !== 1) return `Filter '${key}' cannot combine $near with other operators.`;
+    const radius = (ops.$near as { radiusMeters?: unknown } | null)?.radiusMeters;
+    if (typeof radius !== 'number' || !Number.isFinite(radius) || radius < 1 || radius > 2_000_000) {
+      return `Filter '${key}' $near needs radiusMeters, a number from 1 to 2,000,000.`;
+    }
+  }
+  return undefined;
+}
+
+/** Why the search API would refuse these arguments with a 400, for the cases checked here; undefined otherwise. */
+export function searchArgumentRefusal(a: {
+  query: string | undefined;
+  sortBy: string | undefined;
+  order: string | undefined;
+  mode: string;
+  typeName: string | undefined;
+  filters: Record<string, unknown> | undefined;
+  explicitMode: boolean;
+}): string | undefined {
+  const byField = a.sortBy !== undefined && a.sortBy !== 'distance';
+  if (a.order !== undefined && a.sortBy === undefined) return "'order' sets the direction of a 'sortBy' order: pass 'sortBy' with it, or leave 'order' out.";
+  if (a.sortBy === 'distance' && !hasNear(a.filters)) return "sortBy 'distance' needs a $near filter on a geo field in 'filters'.";
+  if (a.query === undefined && !byField && !hasFilter(a.filters)) {
+    return "'query' is required unless 'filters' holds a narrowing filter or 'sortBy' names a field (a blank value, [], context_id and tenant_id do not narrow).";
+  }
+  const near = nearRefusal(a.filters);
+  if (near !== undefined) return near;
+  if (a.sortBy === 'distance' && a.order === 'desc') return "sortBy 'distance' is ascending only: leave 'order' out or pass 'asc'.";
+  if (byField && !FIELD_ID.test(a.sortBy!)) {
+    return "sortBy must be 'distance' or a field id: letters, digits, _ and -, not starting with a digit or -.";
+  }
+  if (byField && a.typeName === undefined) return `sortBy '${a.sortBy}' names a field of a type: pass 'typeName' with it.`;
+  if (a.sortBy !== undefined && a.query !== undefined && a.explicitMode && a.mode !== 'TEXT') {
+    return `An ordered search with a query runs in TEXT mode: mode '${a.mode}' cannot be ordered. Leave 'mode' out or pass 'TEXT'.`;
+  }
+  return undefined;
+}
 
 const hybridSearch: ToolFactory = ({ client, log }) => ({
   name: 'hybrid_search',
@@ -197,8 +306,9 @@ const hybridSearch: ToolFactory = ({ client, log }) => ({
     'with citations and surrounding context for grounding follow-up reasoning. ' +
     'Narrow with contentTypes/typeName/filters, ownership (userId, and scope for ONE ownership dimension or ' +
     'scopeFilters for several at once — e.g. one client within one org), folder scope, a created date window, ' +
-    'keyword precision (textMode OR/AND/PHRASE), relevance floors (minSimilarity/minTextRelevance), uniqueDocuments, ' +
-    'and requireComplete (fail closed on a degraded backend). Tenant-isolated; the caller\'s scoped key fully ' +
+    'keyword precision (textMode OR/AND/PHRASE, stopwords en/none), relevance floors (minSimilarity/minTextRelevance), uniqueDocuments, ' +
+    'and requireComplete (fail closed on a degraded backend). Order by a field or by distance with sortBy/order ' +
+    '(instead of relevance). Tenant-isolated; the caller\'s scoped key fully ' +
     'constrains which content is visible. ARCHIVED (soft-retracted) documents AND records are excluded from ' +
     'results — fetch them by id via document_get/record_get, or restore them by setting status back to ACTIVE. ' +
     'One exception to know: an item archived before the platform enforced this can still be returned here until ' +
@@ -210,17 +320,31 @@ const hybridSearch: ToolFactory = ({ client, log }) => ({
     'createdAfter/createdBefore filters are a separate thing and do filter on true creation time.) ' +
     'To stay within the agent context window each hit returns its matched ' +
     'chunkText + a short snippet by default; set includeContext:true for the broader surrounding passage. If the ' +
-    'whole result would be too large it is truncated to the top hits (truncated:true). totalResults is the full ' +
+    'whole result would be too large it is truncated to its first hits, in result order (truncated:true). totalResults is the full ' +
     'matching pool and hasMore:true means results remain past this page — raise limit or advance offset to fetch them. ' +
     'textLegEmpty:true flags that the keyword (BM25) leg matched nothing (all textScores 0) — typically the default ' +
     'PHRASE mode finding no contiguous match for a long natural-language query. Loosen the keyword leg: shorten the ' +
-    'query to its key terms, or set textMode "AND" (all terms, higher precision) or "OR" (any term, broad recall).',
+    'query to its key terms, or set textMode "AND" (all terms, higher precision) or "OR" (any term, broad recall); ' +
+    'both leave common English words such as "and" and "the" out of the query unless stopwords is "none".',
   inputSchema,
   // A pure read — never creates, modifies, or deletes anything server-side.
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
   handler: async (args): Promise<ToolResult> => {
     const limit = (args.limit as number | undefined) ?? MCP_DEFAULT_LIMIT;
-    const mode = (args.mode as 'HYBRID' | 'TEXT' | 'SEMANTIC' | undefined) ?? 'HYBRID';
+    // The API treats a blank query as no query, and a blank typeName as no typeName: so does this tool.
+    const rawQuery = args.query as string | undefined;
+    const query = rawQuery !== undefined && rawQuery.trim() !== '' ? rawQuery : undefined;
+    const rawTypeName = args.typeName as string | undefined;
+    const typeName = rawTypeName !== undefined && rawTypeName.trim() !== '' ? rawTypeName : undefined;
+    const sortBy = args.sortBy as string | undefined;
+    const filters = args.filters as Record<string, unknown> | undefined;
+    // An ordered search with a query runs as TEXT (the API refuses HYBRID and SEMANTIC with sortBy), so that is the
+    // default when sortBy is given.
+    const mode = (args.mode as 'HYBRID' | 'TEXT' | 'SEMANTIC' | undefined) ?? (sortBy !== undefined ? 'TEXT' : 'HYBRID');
+    // Some arguments the API would refuse with a 400 are refused here first, in a message that names them (the same
+    // reason as the scope/scopeFilters check below). The rest, a malformed filter among them, get the API's own 400.
+    const refusal = searchArgumentRefusal({ query, sortBy, order: args.order as string | undefined, mode, typeName, filters, explicitMode: args.mode !== undefined });
+    if (refusal) return toolError('hybrid_search', new Error(refusal));
     // Reject the mutually-exclusive pair locally rather than spending a round trip on the API's
     // 400: the agent gets the same answer, faster, in a message that names both fields (same
     // rationale as lookup_principal's contextId/kind:user rejection).
@@ -235,15 +359,16 @@ const hybridSearch: ToolFactory = ({ client, log }) => ({
     }
     try {
       const result = await client.search.content({
-        query: args.query as string,
+        query,
         mode,
         textMode: args.textMode as Vectros.SearchRequest.TextMode | undefined,
+        stopwords: args.stopwords as Vectros.SearchRequest.Stopwords | undefined,
         limit,
         offset: args.offset as number | undefined,
         folderId: args.folderId as string | undefined,
         rootFolderId: args.rootFolderId as string | undefined,
         contentTypes: args.contentTypes as Vectros.SearchRequest.ContentTypes.Item[] | undefined,
-        typeName: args.typeName as string | undefined,
+        typeName,
         filters: args.filters as Record<string, Vectros.FilterValue> | undefined,
         userId: args.userId as string | undefined,
         scope: args.scope as string | undefined,
@@ -254,6 +379,8 @@ const hybridSearch: ToolFactory = ({ client, log }) => ({
         minTextRelevance: args.minTextRelevance as number | undefined,
         uniqueDocuments: args.uniqueDocuments as boolean | undefined,
         requireComplete: args.requireComplete as boolean | undefined,
+        sortBy,
+        order: args.order as Vectros.SearchRequest.Order | undefined,
       });
       const hits: Array<Record<string, unknown>> = Array.isArray(
         (result as { results?: unknown }).results,
@@ -267,8 +394,9 @@ const hybridSearch: ToolFactory = ({ client, log }) => ({
       // (keyword) leg, that leg contributed nothing — a common trap when a long natural-language query
       // runs under the PHRASE default. Flag it so the agent can re-shape the query or switch textMode
       // rather than silently trusting a semantic-only ranking.
+      // Not for an ordered search or one with no query: their hits are not ranked by the keyword leg.
       const textLegEmpty =
-        mode !== 'SEMANTIC' && hits.length > 0 && hits.every((h) => !(Number(h.textScore) > 0));
+        mode !== 'SEMANTIC' && query !== undefined && sortBy === undefined && hits.length > 0 && hits.every((h) => !(Number(h.textScore) > 0));
 
       const envelope: Record<string, unknown> = {
         ...(result as Record<string, unknown>),
@@ -277,7 +405,7 @@ const hybridSearch: ToolFactory = ({ client, log }) => ({
       if (textLegEmpty) envelope.textLegEmpty = true;
 
       // Per-response size budget: a single search must not overflow the agent's context window.
-      // Drop hits from the least-relevant tail until the serialized result fits, flagging the truncation
+      // Drop hits from the end of the result order (the least relevant, or the last in sortBy order) until the serialized result fits, flagging the truncation
       // (mirrors the `degraded` signal). Keeps at least the top hit.
       let text = JSON.stringify(envelope, null, 2);
       while (shaped.length > 1 && text.length > MCP_RESPONSE_CHAR_BUDGET) {

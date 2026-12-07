@@ -48,6 +48,13 @@ const inputSchema = {
   search: z
     .object({
       mode: z.enum(['HYBRID', 'TEXT', 'SEMANTIC']).optional().describe('Retrieval mode. Default HYBRID.'),
+      stopwords: z
+        .enum(['en', 'none'])
+        .optional()
+        .describe(
+          'Applies to TEXT mode retrieval: "en", the default, leaves common English words (such as and, the, of and to) ' +
+            'out of the keyword query; "none" keeps every word. A query made only of such words is searched as sent.',
+        ),
       limit: z
         .number()
         .int()
@@ -70,7 +77,7 @@ const inputSchema = {
           'Restrict retrieval to content carrying this scope value, in `namespace:value` form ' +
             '(e.g. "org:<uuid>", "client:<uuid>", "group:eng-team"). `org` and `client` are reserved ' +
             'namespace names, registered like any other; others are namespaces you registered yourself. ' +
-            'Mutually exclusive with `scopeFilters` — use this for ONE dimension.',
+            'Mutually exclusive with `scopeFilters` — use this for ONE value.',
         ),
       scopeFilters: z
         .array(z.string())
@@ -78,11 +85,12 @@ const inputSchema = {
         .max(MAX_SCOPE_FILTERS, `scopeFilters accepts at most ${MAX_SCOPE_FILTERS} entries`)
         .optional()
         .describe(
-          'Restrict retrieval to content matching ALL of these scope values — one per namespace — for a ' +
-            'credential whose access spans more than one ownership dimension. e.g. ["org:<uuid>", ' +
+          'Restrict retrieval to content matching ALL of these scope values. e.g. ["org:<uuid>", ' +
             '"client:<uuid>"] grounds the answer on one specific client WITHIN one specific org, which ' +
-            '`scope` alone cannot express. Naming the same namespace twice is rejected. Mutually exclusive ' +
-            'with `scope`.',
+            '`scope` alone cannot express. One namespace may be named more than once, meaning any of its ' +
+            'values: ["org:a", "org:b"] grounds on content in either org. A value named twice, or a second ' +
+            'namespace named more than once, is rejected; at most 50 entries. Mutually exclusive with ' +
+            '`scope`. Needs API 0.52.0 or later.',
         ),
       folderId: z.string().optional().describe('Restrict retrieval to this exact folder.'),
       rootFolderId: z.string().optional().describe('Restrict retrieval to this folder and all its descendants.'),
@@ -104,8 +112,8 @@ const inputSchema = {
         .optional()
         .describe(
           "Restrict retrieval to content CREATED at/after this ISO 8601 UTC timestamp — the item's own " +
-            'creation time, which does not move when it is re-indexed. An item matched on its FIRST index ' +
-            'may be checked against its index time instead, a bounded clock-skew allowance.',
+            'creation time, which does not move when it is re-indexed; 30 seconds either way are allowed for ' +
+            'clock skew between your clock and the server\'s.',
         ),
       createdBefore: z
         .string()
@@ -191,6 +199,7 @@ const ragAsk: ToolFactory = ({ client, log }) => ({
         createdAfter?: string;
         createdBefore?: string;
         requireComplete?: boolean;
+        stopwords?: string;
       };
       const search: Vectros.RagSearch = {
         mode: searchArg.mode ?? 'HYBRID',
@@ -206,6 +215,7 @@ const ragAsk: ToolFactory = ({ client, log }) => ({
         createdAfter: searchArg.createdAfter,
         createdBefore: searchArg.createdBefore,
         requireComplete: searchArg.requireComplete,
+        stopwords: searchArg.stopwords as Vectros.RagSearch.Stopwords | undefined,
       };
       const stream = (await client.inference.ragInference({
         query: args.query as string,

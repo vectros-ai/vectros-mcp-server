@@ -3,6 +3,61 @@
 All notable changes to `@vectros-ai/mcp-server` are documented here.
 This project adheres to [Semantic Versioning](https://semver.org).
 
+## 0.23.0 — 2026-12-06
+
+### Added
+
+- **`hybrid_search` describes `$near` by an address** (`{"address": "...", "radiusMeters": ...}`, with `typeName`), which the API
+  accepts since 0.52.0, and the `resolvedNear` the result then carries.
+  The address form needs the current version of the account's Geocoding waiver; until it is signed, such a search is refused `400`
+  `GEOCODING_WAIVER_V2_REQUIRED`.
+- **`rag_ask` takes `search.stopwords`** (`en`, the default, or `none`), for `TEXT` mode retrieval: `none` keeps common English words
+  in the keyword query. Any other value is refused before the API is called.
+- **`hybrid_search` takes `stopwords`**: `en` (the default) leaves common English words out of an `OR` or `AND` keyword query;
+  `none` keeps every word. Any other value is refused before the API is called, with the same two values `POST /v1/search`
+  accepts. `PHRASE` always keeps every word.
+- **`hybrid_search` takes `sortBy` and `order`**, to order results by a field instead of relevance: a filterable,
+  non-sensitive `number` or `date` field of `typeName`, or `distance` with a `$near` filter. `order` is `asc` (the
+  default) or `desc`. With `sortBy`, `mode` defaults to `TEXT`, the only mode an ordered search with a query takes.
+- **`query` is optional** when `filters` holds a narrowing filter or `sortBy` names a field: the matches then come in
+  that field's order, nearest first, or a fixed order.
+- `hybrid_search` refuses these arguments before calling the API, each of which the API would refuse: an `order`
+  without a `sortBy`, a field `sortBy` without `typeName`, `distance` without a `$near` filter or with `order: desc`,
+  and an ordered search with a query in `HYBRID` or `SEMANTIC` mode.
+- **`createRequestServer` and `handleHostedMcpRequest`**, for a host that authenticates its own callers and serves the
+  Vectros tools over HTTP. The host passes each request's Vectros credential, and a fresh server and stateless
+  transport answer that request and are closed with it. Nothing is read from the process environment and nothing is
+  kept between requests.
+- Such a server is remote (`document_ingest` takes `text` and refuses `filePath`), makes no credential check on start,
+  and accepts any credential the host supplies that an `Authorization` header can carry (printable ASCII). It calls
+  only a Vectros API host over HTTPS (a loopback address only with `allowLoopbackBaseUrl`), whatever
+  `VECTROS_ALLOW_INSECURE_BASE_URL` says. Only `POST` is served; any other method is answered `405`.
+- **`document_get` describes `indexFailure` `SUBSCRIPTION_LIMIT_EXCEEDED`** (API 0.52.0 or later): a document whose latest uploaded
+  file was refused because its upload price did not fit within the account's remaining credit limit carries it beside any
+  `indexStatus`; its earlier content, if any, is unchanged.
+- **`document_get` describes `extraction.outcome` `CUT_SHORT`** (API 0.52.0 or later): reading the file was stopped at its time or
+  memory limit, and any text read before then is kept. Its `NOT_EXTRACTED` now also covers a file over 51,000,000 bytes.
+- **`document_ingest` describes the 51,000,000-byte rule** (API 0.52.0 or later): a larger file is stored without being read, and
+  one whose type is a document format or unrecognized is refused `400`, so set `fileType` for a media or archive file whose
+  extension does not say what it is.
+
+### Changed
+
+- **`hybrid_search` and `rag_ask` take up to 50 `scopeFilters` entries, and one namespace may repeat**, meaning any of its values
+  (API 0.52.0 or later): `["org:a", "org:b", "org:c"]` searches content in any of those orgs.
+- **The server is built against SDK 0.52.0.**
+- **`hybrid_search` and `rag_ask` describe `createdAfter` and `createdBefore` as the API now applies them**: by the item's creation
+  time on every search leg, with 30 seconds either way allowed for clock skew.
+- **`hybrid_search` in `OR` and `AND` mode no longer matches common English words.** The API now leaves stopwords such as
+  "and", "the", "of" and "to" out of an `OR` or `AND` keyword query, so they neither widen an `OR` match nor have to be present
+  in an `AND` match. To match one of these words, send `stopwords: "none"` or use `PHRASE`.
+- **The README's run limits are the ones in force since API 0.52.0**: how many runs may be in progress at once depends on your
+  plan, in each environment (live and test) and per user (`429` `CONCURRENT_RUN_CAP`), and the budget the runs in progress hold together is limited too
+  (`429` `RUN_HOLD_CAP`).
+- **`record_query` describes a composite lookup queried with fewer values than it declares as the API orders it**: grouped by
+  the fields left out (records with no value first, then one group per value, compared as text), the lookup's `sortBy` inside the
+  innermost group, and `order=desc` reversing the whole result, groups included.
+
 ## 0.21.0 — 2026-11-25
 
 ### Changed

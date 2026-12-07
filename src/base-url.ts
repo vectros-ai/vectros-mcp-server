@@ -41,6 +41,11 @@ export interface ValidateBaseUrlOptions {
    * {@link INSECURE_BASE_URL_ENV} from the environment.
    */
   allowInsecure?: boolean;
+  /**
+   * Whether a loopback host (`localhost`, `127.0.0.1`, `::1`) is accepted, over http or https. Default true; a hosted,
+   * per-request server sets it false unless its host opts in.
+   */
+  allowLoopback?: boolean;
   /** Sink for the loud opt-out warning. Defaults to stderr (stdout-purity). */
   warn?: (msg: string) => void;
 }
@@ -77,11 +82,17 @@ export function validateBaseUrl(rawUrl: string, opts: ValidateBaseUrlOptions = {
   }
 
   const allowInsecure = opts.allowInsecure ?? insecureOptOutFromEnv();
+  // The override is offered only to a caller that reads it from the environment: one that set `allowInsecure` itself
+  // (a hosted, per-request server) does not read the variable, so naming it would mislead.
+  const overrideHint = (text: string, otherwise = ''): string => (opts.allowInsecure === undefined ? text : otherwise);
   const scheme = url.protocol;
   // Strip a single trailing dot (the FQDN form `api.vectros.ai.` is a legit
   // alias of the real host) so the suffix/loopback checks treat them alike.
   const host = url.hostname.toLowerCase().replace(/\.$/, '');
   const loopback = isLoopbackHost(host);
+  if (loopback && opts.allowLoopback === false) {
+    throw new InvalidBaseUrlError(`Refusing loopback base URL "${url.host}": this server calls only a Vectros API host over https.`);
+  }
 
   if (allowInsecure) {
     if (scheme !== 'https:' && scheme !== 'http:') {
@@ -101,7 +112,7 @@ export function validateBaseUrl(rawUrl: string, opts: ValidateBaseUrlOptions = {
     if (!loopback) {
       throw new InvalidBaseUrlError(
         `Refusing insecure http:// base URL for non-loopback host "${url.host}". ` +
-          `Use https:// (or set ${INSECURE_BASE_URL_ENV}=1 to override for a trusted local proxy).`,
+          `Use https://${overrideHint(` (or set ${INSECURE_BASE_URL_ENV}=1 to override for a trusted local proxy)`, ' to a Vectros API host')}.`,
       );
     }
     return rawUrl;
@@ -119,7 +130,10 @@ export function validateBaseUrl(rawUrl: string, opts: ValidateBaseUrlOptions = {
 
   throw new InvalidBaseUrlError(
     `Refusing base URL host "${url.host}" — not an official Vectros host (expected vectros.ai ` +
-      `or a *.vectros.ai subdomain). Set ${INSECURE_BASE_URL_ENV}=1 to override (e.g. for a ` +
-      `trusted local proxy); never point the MCP server at an untrusted host while authenticated.`,
+      `or a *.vectros.ai subdomain).` +
+      overrideHint(
+        ` Set ${INSECURE_BASE_URL_ENV}=1 to override (e.g. for a trusted local proxy); never point the MCP server at an ` +
+          'untrusted host while authenticated.',
+      ),
   );
 }

@@ -60,3 +60,19 @@ test('opt-out reads the environment', () => {
     else process.env[INSECURE_BASE_URL_ENV] = prev;
   }
 });
+
+test('allowLoopback: false refuses a loopback host over http and https, and leaves other hosts to the usual rules', () => {
+  for (const base of ['http://127.0.0.1:1', 'https://localhost:8765', 'http://[::1]:9']) {
+    assert.throws(() => validateBaseUrl(base, { allowLoopback: false }), /Refusing loopback base URL .*only a Vectros API host over https/, base);
+    assert.equal(validateBaseUrl(base, { allowLoopback: true }), base, base);
+  }
+  assert.equal(validateBaseUrl('https://api.vectros.ai', { allowLoopback: false }), 'https://api.vectros.ai');
+});
+
+test('an http refusal names the environment override only to a caller that reads it from the environment', () => {
+  assert.throws(
+    () => validateBaseUrl('http://api.example.com', { allowInsecure: false }),
+    (err: Error) => /Use https:\/\/ to a Vectros API host\./.test(err.message) && !err.message.includes(INSECURE_BASE_URL_ENV),
+  );
+  assert.throws(() => validateBaseUrl('http://api.example.com'), (err: Error) => err.message.includes(`${INSECURE_BASE_URL_ENV}=1`));
+});
