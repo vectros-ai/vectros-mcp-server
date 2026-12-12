@@ -164,7 +164,8 @@ const recordBatchWrite: ToolFactory = ({ client, log }) => ({
     'itself; fetch that with record_get/record_batch_get. A per-item `status` is created (new record ' +
     'written), updated (an existing record matched — overwritten only if you passed upsert:true, ' +
     'otherwise returned unchanged, so this is not by itself evidence of a write), conflict (uniqueness ' +
-    'or version), invalid (validation — read `error.message` for which field), forbidden (your ' +
+    'or version; error.code SUBJECT_ERASURE_IN_PROGRESS means an erasure of the owner is running, do not retry; ' +
+    'erasure_status_unavailable means retry the item), invalid (validation — read `error.message` for which field), forbidden (your ' +
     'credential lacks the scope or ownership that item needed — fix the credential, not the item), or ' +
     'not_committed (this item was fine but an all_or_nothing batch was aborted by a different item, so ' +
     'resubmitting with that one fixed writes this one unchanged).',

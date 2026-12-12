@@ -28,20 +28,31 @@ jobs:
   release:
     runs-on: ubuntu-latest
     steps:
+      # Actions are pinned to a commit, with its tag in a comment. To move to a newer tag, replace the commit with the one that tag points at (git ls-remote https://github.com/actions/<name> "refs/tags/<tag>*"; use the ^{} line if there is one) and update the comment.
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false # no later step pushes with git; keep the job token out of .git/config
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: "20"
+          node-version: "22"
 
       - name: Read version from manifest
         id: ver
         run: echo "version=$(jq -r .version mcpb/manifest.json)" >> "$GITHUB_OUTPUT"
 
+      # This job holds a release-write token, so the packer and every package it
+      # depends on come from a lockfile (.github/mcpb-packer/package-lock.json),
+      # with install scripts off. To move to a newer packer, change the version in
+      # .github/mcpb-packer/package.json and regenerate its lockfile
+      # (npm install --package-lock-only --ignore-scripts in that directory).
+      - name: Install the .mcpb packer (locked)
+        run: npm ci --prefix .github/mcpb-packer --ignore-scripts --no-audit --no-fund
+
       - name: Pack .mcpb (stable filename)
-        run: npx -y @anthropic-ai/mcpb pack mcpb vectros.mcpb
+        run: .github/mcpb-packer/node_modules/.bin/mcpb pack mcpb vectros.mcpb
 
       - name: Create or update the GitHub Release
         env:

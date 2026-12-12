@@ -37,7 +37,7 @@ const depVersion = (name: string): string =>
  * The SDK is intentionally `devDependency`, not `dependency`. Reason:
  * pre-first-prod-release the SDK ships only to a private npm
  * registry. If `package.json` lists it as a runtime dep,
- * `npx -y @vectros-ai/mcp-server` on a partner's machine resolves it
+ * `npx -y @vectros-ai/mcp-server` on a developer's machine resolves it
  * against PUBLIC npm and 404s. Bundling the SDK source into the
  * compiled output makes the published package self-contained — no
  * runtime resolution of `@vectros-ai/sdk` needed, no `.npmrc`

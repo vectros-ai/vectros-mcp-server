@@ -34,8 +34,12 @@ newest build. The bundle is a release artifact, not a checked-in binary.
 To build it by hand (e.g. local testing), run from the package root:
 
 ```sh
-npx -y @anthropic-ai/mcpb pack mcpb vectros.mcpb
+npm ci --prefix .github/mcpb-packer --ignore-scripts
+.github/mcpb-packer/node_modules/.bin/mcpb pack mcpb vectros.mcpb
 ```
 
 This validates `manifest.json` against the MCPB schema and produces
 `vectros.mcpb`.
+
+The packer and its dependencies come from `.github/mcpb-packer/package-lock.json`, the same lockfile the release workflow
+(`.github/workflows/publish-mcpb-release.yml`) installs from.

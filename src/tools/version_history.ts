@@ -36,8 +36,8 @@ const versionHistory: ToolFactory = ({ client, log }) => ({
   description:
     'Read the audit/version trail (CREATE/UPDATE/DELETE, with actor, timestamp, and diff) for a single record ' +
     'or document. Pass `resourceType` (record|document) and `id`. Returns `{ data, nextCursor }`; pass ' +
-    '`nextCursor` back as `startFrom` to page through older entries. Entities without audit history (untyped) ' +
-    'return an empty trail. Read-only.',
+    '`nextCursor` back as `startFrom` to page through older entries. Untyped entities have no history and return an ' +
+    'empty trail; a record whose type has audit history switched off is refused (409). Read-only.',
   inputSchema,
   // A pure read — never creates, modifies, or deletes anything server-side.
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },

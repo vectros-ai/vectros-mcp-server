@@ -138,7 +138,9 @@ const inputSchema = {
         'address was looked up to, and the location provider\'s attribution). Looking up an address not looked up recently ' +
         'costs 1 credit, found or not. The address form needs the current version of the account\'s Geocoding waiver: until ' +
         'it is signed, such a ' +
-        'search is refused (400 GEOCODING_WAIVER_V2_REQUIRED).',
+        'search is refused (400 GEOCODING_WAIVER_V2_REQUIRED). A string bound for $gt/$gte/$lt/$lte is refused (400) if ' +
+        'it is blank, is the word TO, or contains `*`, a control character or whitespace other than a plain space; leave ' +
+        'a side out for an open range.',
     ),
   // Ownership.
   userId: z.string().optional().describe('Restrict to content owned by this user (Vectros UUID).'),
@@ -325,7 +327,8 @@ const hybridSearch: ToolFactory = ({ client, log }) => ({
     'textLegEmpty:true flags that the keyword (BM25) leg matched nothing (all textScores 0) — typically the default ' +
     'PHRASE mode finding no contiguous match for a long natural-language query. Loosen the keyword leg: shorten the ' +
     'query to its key terms, or set textMode "AND" (all terms, higher precision) or "OR" (any term, broad recall); ' +
-    'both leave common English words such as "and" and "the" out of the query unless stopwords is "none".',
+    'both leave common English words such as "and" and "the" out of the query unless stopwords is "none". ' +
+    'Each search is charged per query and, like a write, is refused (402) once the account reaches its monthly credit limit.',
   inputSchema,
   // A pure read — never creates, modifies, or deletes anything server-side.
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },

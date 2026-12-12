@@ -238,7 +238,7 @@ resolves to its main repo's `.mcp.json` — add and open from the same project.
 
 | Tool | What it does |
 |---|---|
-| `hybrid_search` | Hybrid BM25 + dense search across the tenant's indexed content (records + documents). Narrow by ownership (`scope` for one dimension, `scopeFilters` for several at once: one client within one org, or one namespace repeated to mean any of its values, up to 50 entries (API 0.52.0 or later)), folder, type, metadata filters (including a geo field's `$near`, by a point or by an address; the address form needs the current version of the account's Geocoding waiver), a created date window, and keyword precision (`textMode`, and `stopwords` to keep common English words in an `OR` or `AND` query) / relevance floors. Order by a number or date field of `typeName`, or by distance, with `sortBy` and `order` instead of relevance; with `sortBy` or `filters`, `query` is optional. Returns the indexed projection of each hit. |
+| `hybrid_search` | Hybrid BM25 + dense search across the tenant's indexed content (records + documents). Narrow by ownership (`scope` for one dimension, `scopeFilters` for several at once: one client within one org, or one namespace repeated to mean any of its values, up to 50 entries (API 0.52.0 or later)), folder, type, metadata filters (including a geo field's `$near`), a created date window, and keyword precision (`textMode`, and `stopwords` to keep common English words in an `OR` or `AND` query) / relevance floors. Order by a field instead of relevance with `sortBy` (a filterable, non-sensitive `number` or `date` field of `typeName`, or `distance` with a `$near` filter) and `order` (`asc` or `desc`); with `sortBy`, `query` may be left out, and with a query an ordered search runs in `TEXT` mode. A `$near` filter takes `lat`/`lon` or an `address`. An address needs `typeName` and the account's current Geocoding waiver (`400` `GEOCODING_WAIVER_V2_REQUIRED` otherwise), and looking up an address not looked up recently costs 1 credit, found or not. With a narrowing filter, `query` may also be left out. Returns the indexed projection of each hit. |
 | `rag_ask` | Ask a question grounded against the indexed corpus. Scope retrieval through `search` (ownership — `search.scope` or multi-dimension `search.scopeFilters` — / folder / type / metadata filters / date window; `search.stopwords` for `TEXT` mode retrieval) and steer generation (`instructions`, and `temperature` for the models that accept one). Streaming generation aggregated; progress notifications keep the call alive for the generation window. Optional `providerAlias` routes one call through your own model provider (see below). |
 | `document_ask` | Ask a question grounded against a single document. Same aggregation + progress-notification shape as `rag_ask`, including the optional `providerAlias`. |
 
@@ -380,7 +380,7 @@ decide deliberately whether a given call should use it. Nothing here is a statem
 
 Pass `VECTROS_MCP_TOOLS=hybrid_search,record_query,record_get` to register only those
 three — useful for giving an agent read-only access without
-exposing ingestion or inference costs to the credential. Add `rag_ask` or `document_ask`
+exposing ingestion or inference costs to the credential (searches are still charged per query). Add `rag_ask` or `document_ask`
 only if the credential should be able to spend inference balance. Unknown tool
 names fail fast at startup.
 
@@ -651,7 +651,7 @@ Tool calls hit the same per-minute rate limits as any API client; the
 rather than blind-retrying. `rag_ask` and `document_ask` can also return `429` with `errorCode: BALANCE_BUSY` (your pre-paid
 balance is momentarily busy with your other concurrent requests: not a rate limit and not a shortage, so do not top up;
 retry shortly) or `503` with `errorCode: BALANCE_UNAVAILABLE` (a temporary fault interrupted the balance step; also not a
-shortage; retry shortly). A `402` means the balance is short (`INSUFFICIENT_BALANCE`) or the plan's usage limit is reached (`SUBSCRIPTION_LIMIT_EXCEEDED`). A `503` with no `errorCode` on a call that names a `providerAlias` means the platform cannot open the stored provider key: retry shortly, and enter the key again in the developer portal if it persists. The tool returns the message, `errorCode` and
+shortage; retry shortly). A `402` from any tool means the balance is short (`INSUFFICIENT_BALANCE`) or the plan's usage limit is reached (`SUBSCRIPTION_LIMIT_EXCEEDED`). A `503` with no `errorCode` on a call that names a `providerAlias` means the platform cannot open the stored provider key: retry shortly, and enter the key again in the developer portal if it persists. The tool returns the message, `errorCode` and
 `requestId`, not the `Retry-After` header. The guide also lists
 the per-plan limits.
 
@@ -677,8 +677,7 @@ machine.
 ## Security & trust
 
 Vectros enforces per-customer, fail-closed isolation and least-privilege scoped keys, with a
-tamper-evident audit and version history. Customer-facing surfaces are hardened through extensive
-adversarial security review. For the full trust posture, drawn plainly with its boundaries, see the
+tamper-evident audit and version history. See the
 [compliance and trust guide](https://docs.vectros.ai/guides/operations-trust/compliance).
 
 **Tool output is untrusted, API-supplied content.** Every tool here returns your own tenant's data —

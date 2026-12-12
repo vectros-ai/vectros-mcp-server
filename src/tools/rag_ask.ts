@@ -105,7 +105,9 @@ const inputSchema = {
         .optional()
         .describe(
           'Field-level metadata filters (AND-combined). Value = scalar (equality), array (OR-set), or operator ' +
-            'map ($eq/$ne/$gt/$gte/$lt/$lte, $in/$nin). e.g. {"status":"open"}.',
+            'map ($eq/$ne/$gt/$gte/$lt/$lte, $in/$nin). e.g. {"status":"open"}. A string bound for $gt/$gte/$lt/$lte ' +
+            'is refused (400) if it is blank, is the word TO, or contains `*`, a control character or whitespace other ' +
+            'than a plain space; leave a side out for an open range.',
         ),
       createdAfter: z
         .string()

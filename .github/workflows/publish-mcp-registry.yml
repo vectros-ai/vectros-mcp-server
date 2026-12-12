@@ -35,12 +35,32 @@ jobs:
       id-token: write # required for OIDC authentication to the registry
       contents: read
     steps:
+      # Actions are pinned to a commit, with its tag in a comment. To move to a newer tag, replace the commit with the one that tag points at (git ls-remote https://github.com/actions/<name> "refs/tags/<tag>*"; use the ^{} line if there is one) and update the comment.
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false # no later step pushes with git; keep the job token out of .git/config
 
-      - name: Install mcp-publisher
+      # The publisher runs with this job's OIDC identity, so it is pinned to one
+      # release and its tarball is checked against the SHA-256 published in that
+      # release's checksums file before it is unpacked. To move to a newer
+      # release, change MCP_PUBLISHER_VERSION and both digests together.
+      - name: Install mcp-publisher (pinned, checksum-verified)
+        env:
+          MCP_PUBLISHER_VERSION: "1.8.21"
+          SHA256_LINUX_AMD64: ca2e5b24e8fc2718be4bb58ab086b39b7d60c79840c24b2057bc3f36d6ab2a59
+          SHA256_LINUX_ARM64: 5ee87144125cd110c87901a464adad49c56ab10476ad86f66ba80c2d7425dfe7
         run: |
-          curl -L "https://github.com/modelcontextprotocol/registry/releases/latest/download/mcp-publisher_$(uname -s | tr '[:upper:]' '[:lower:]')_$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/').tar.gz" | tar xz mcp-publisher
+          set -euo pipefail
+          case "$(uname -m)" in
+            x86_64) ARCH=amd64; SHA256="$SHA256_LINUX_AMD64" ;;
+            aarch64) ARCH=arm64; SHA256="$SHA256_LINUX_ARM64" ;;
+            *) echo "unsupported runner architecture: $(uname -m)" >&2; exit 1 ;;
+          esac
+          ASSET="mcp-publisher_linux_${ARCH}.tar.gz"
+          curl -fsSL -o "$ASSET" "https://github.com/modelcontextprotocol/registry/releases/download/v${MCP_PUBLISHER_VERSION}/${ASSET}"
+          echo "${SHA256}  ${ASSET}" | sha256sum -c -
+          tar xzf "$ASSET" mcp-publisher
 
       # The registry verifies npm ownership by fetching the package's published
       # package.json (mcpName). The npm publish happens upstream just before the

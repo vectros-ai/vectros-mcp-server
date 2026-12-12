@@ -3,6 +3,28 @@
 All notable changes to `@vectros-ai/mcp-server` are documented here.
 This project adheres to [Semantic Versioning](https://semver.org).
 
+## 0.23.1 — 2026-12-11
+
+### Security
+
+- **`@modelcontextprotocol/sdk` 1.32.0 or later is required** (was `^1.10.2`). Earlier SDK releases carry six security advisories
+  that 1.32.0 fixes (GHSA-rvq5-wwqv-78pq, GHSA-6prh-2h8m-c8cw, GHSA-6qxp-vccf-f47h, GHSA-46jr-4wx8-v453, GHSA-22jm-h49p-29qw,
+  GHSA-f897-62hf-6gxq). A lockfile made before this release can also keep `cross-spawn` below 7.1.1 or `proxy-addr` below
+  2.0.8, which `npm audit` reports; the server never loads either. `npm update` moves both.
+
+### Changed
+
+- **The server is built against SDK 0.53.0.**
+- Tool descriptions state more of what the API refuses: on `hybrid_search` and `rag_ask`, a range filter's string bound that
+  is blank, is the word `TO`, or holds `*`, a control character or whitespace other than a plain space (400); on
+  `hybrid_search`, that each search is charged and is refused (402) at the account's monthly credit limit; on
+  `record_batch_write`, the erasure error codes; on `version_history`, that a record whose type has audit history switched off
+  is refused (409).
+- **The GitHub release workflows pin the tools they run.** The MCP Registry publisher is fixed to one release and checked
+  against its published SHA-256 before it runs; the `.mcpb` packer and every package it depends on are installed from a
+  lockfile (`.github/mcpb-packer/package-lock.json`), with install scripts off, on Node 22; the checkout and Node setup actions
+  are fixed to commits. The hand-build command in `mcpb/README.md` installs the packer from the same lockfile.
+
 ## 0.23.0 — 2026-12-06
 
 ### Added

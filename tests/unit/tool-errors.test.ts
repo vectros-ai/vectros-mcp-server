@@ -1,7 +1,7 @@
 /**
  * toolError() formatting tests.
  *
- * Errors are the highest-stakes UX — they're what partners see when
+ * Errors are the highest-stakes UX — they're what developers see when
  * an integration fails. The formatter has to:
  *   - Set isError: true (so the MCP client doesn't treat the error
  *     as a successful tool result)

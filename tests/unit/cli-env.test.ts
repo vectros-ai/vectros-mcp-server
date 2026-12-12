@@ -46,6 +46,6 @@ test('multiple unknown names → all reported in one throw', () => {
   assert.throws(() => parseToolsEnv('fake_a,fake_b'), /fake_a.*fake_b/);
 });
 
-test('error message lists the valid tool names for partner self-recovery', () => {
+test('error message lists the valid tool names for self-recovery', () => {
   assert.throws(() => parseToolsEnv('nope'), /hybrid_search.*record_query.*rag_ask.*document_ask/);
 });

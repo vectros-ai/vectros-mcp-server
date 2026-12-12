@@ -177,7 +177,7 @@ test('construction ACCEPTS a loopback http base URL (local proxy / dev)', () => 
 
 test('registeredToolNames preserves registration order', () => {
   // Registration order matters because tools/list returns tools in
-  // that order — partners may rely on the ordering for UI display.
+  // that order — developers may rely on the ordering for UI display.
   const s = new VectrosMCPServer({
     apiKey: 'ssk_test_unit',
     tools: ['rag_ask', 'hybrid_search'],
@@ -239,7 +239,7 @@ test('resources: [unknown] throws with a useful message', () => {
 // Startup ping validation (v0.2+)
 //
 // connect() runs a /v1/ping check when validateOnStart=true (the
-// default). On failure, the connect() promise rejects so the partner's
+// default). On failure, the connect() promise rejects so the developer's
 // MCP client surfaces a clear startup error instead of working until
 // the first tool call.
 // ============================================================================

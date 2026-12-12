@@ -1,0 +1,11 @@
+{
+  "name": "vectros-mcpb-packer",
+  "private": true,
+  "description": "The .mcpb packer the release workflow runs, with every dependency locked in package-lock.json. Install with `npm ci --ignore-scripts`.",
+  "dependencies": {
+    "@anthropic-ai/mcpb": "2.1.2"
+  },
+  "overrides": {
+    "tmp": "0.2.7"
+  }
+}

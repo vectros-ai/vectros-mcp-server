@@ -25,7 +25,7 @@ const identityResource: ResourceFactory = ({ log, apiKey, environment }) => ({
     'reach dimension a scope clause can carry that /v1/ping ' +
     'does not report, so allowedActions+dataScope may understate a credential\'s true reach. Also ' +
     'reports mcpServerVersion and sdkVersion (this build\'s own version and the bundled @vectros-ai/sdk ' +
-    'version). The /v1/ping backing call ships the extended shape today; the version fields are always ' +
+    'version). The /v1/ping backing call returns these fields; the version fields are always ' +
     'client-derived.',
   mimeType: 'application/json',
   read: async (): Promise<string> => {

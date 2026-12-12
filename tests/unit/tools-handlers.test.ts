@@ -75,7 +75,7 @@ test('hybrid_search calls client.search.content with right args + defaults', asy
   assert.equal(a1.limit, 3, 'MCP-specific default limit is 3 (not API 10)');
   assert.equal(a1.offset, undefined);
   assert.equal(a1.folderId, undefined);
-  // Response payload reaches the partner.
+  // Response payload reaches the caller.
   const body = parsedText(r1) as { results: unknown[] };
   assert.equal(body.results.length, 1);
 });
