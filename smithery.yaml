@@ -4,7 +4,7 @@
 # Local stdio server: Smithery's guided install writes a client config that runs
 # the published package via `npx`. It does NOT provision a credential — the user
 # supplies a scoped key (ssk_...). The easiest way to get one is
-# `npx -y @vectros-ai/cli bootstrap`, which mints a least-privilege key after a
+# `npx -y @vectros-ai/cli bootstrap --tenant live`, which mints a least-privilege key after a
 # one-time developer-portal sign-in (a real human step).
 startCommand:
   type: stdio
@@ -18,7 +18,7 @@ startCommand:
         title: Vectros API key
         description: >-
           Your scoped Vectros key (ssk_...). Don't have one? Run
-          `npx -y @vectros-ai/cli bootstrap` to mint a least-privilege key
+          `npx -y @vectros-ai/cli bootstrap --tenant live` to mint a least-privilege key
           (requires a one-time developer-portal sign-in).
       apiBaseUrl:
         type: string
@@ -27,12 +27,18 @@ startCommand:
           Override the API base URL. Defaults to https://api.vectros.ai; must be
           an official *.vectros.ai host.
         default: https://api.vectros.ai
+      ingestRoot:
+        type: string
+        title: Folder for file uploads (optional)
+        description: >-
+          Full path of the one folder your agent may upload local files from.
   commandFunction: |-
     (config) => ({
       command: 'npx',
-      args: ['-y', '@vectros-ai/mcp-server'],
+      args: ['-y', '@vectros-ai/mcp-server@1.0.0'],
       env: {
         VECTROS_API_KEY: config.vectrosApiKey,
-        ...(config.apiBaseUrl ? { VECTROS_API_BASE_URL: config.apiBaseUrl } : {})
+        ...(config.apiBaseUrl ? { VECTROS_API_BASE_URL: config.apiBaseUrl } : {}),
+        ...(config.ingestRoot ? { VECTROS_MCP_INGEST_ROOT: config.ingestRoot } : {})
       }
     })

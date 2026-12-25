@@ -68,8 +68,8 @@ const inputSchema = {
     .describe(
       'Natural-language or keyword query. Required unless `filters` holds a narrowing filter or `sortBy` names a field: ' +
         'with no query, the matches of the filters come in sortBy order (or nearest first with a $near filter, or a fixed ' +
-        'order). A blank query counts as no query. A filter narrows only with a value: "", a blank string or [] does ' +
-        'not, nor does a filter on context_id or tenant_id. A search with no query is a keyword-index search, so content ' +
+        'order). A blank query counts as no query. A filter narrows only with a value: "" or a blank string does ' +
+        'not. [] and a filter on context_id or tenant_id are refused. A search with no query is a keyword-index search, so content ' +
         'indexed for semantic search only is not found.',
     ),
   mode: z
@@ -93,6 +93,15 @@ const inputSchema = {
         'textMode is OR or AND. "en", the default, drops them, so a word like "and" neither widens an OR match nor is ' +
         'required by an AND match; a query made only of stopwords is searched as sent. "none" keeps every word. PHRASE ' +
         'always keeps every word, and the semantic leg always searches the whole query.',
+    ),
+  stemming: z
+    .boolean()
+    .optional()
+    .describe(
+      'Whether the keyword leg also matches other forms of each word (true: "dog" finds "dogs", "invoice" finds "invoices") ' +
+        'in items indexed with a stemmed copy; false matches words as written. Default: true in TEXT, false in HYBRID, ' +
+        'where the semantic leg already matches related wording. Set true in HYBRID when a short query must also match other ' +
+        'forms of its words. No effect in SEMANTIC.',
     ),
   limit: z
     .number()
@@ -138,8 +147,8 @@ const inputSchema = {
         'address was looked up to, and the location provider\'s attribution). Looking up an address not looked up recently ' +
         'costs 1 credit, found or not. The address form needs the current version of the account\'s Geocoding waiver: until ' +
         'it is signed, such a ' +
-        'search is refused (400 GEOCODING_WAIVER_V2_REQUIRED). A string bound for $gt/$gte/$lt/$lte is refused (400) if ' +
-        'it is blank, is the word TO, or contains `*`, a control character or whitespace other than a plain space; leave ' +
+        'search is refused (400 GEOCODING_WAIVER_V2_REQUIRED). A string bound for $gt/$gte/$lt/$lte can only ' +
+        'contain letters, digits and _ . : + - / @ , # & % = (400 otherwise, and for an empty bound or the word TO); leave ' +
         'a side out for an open range.',
     ),
   // Ownership.
@@ -166,7 +175,7 @@ const inputSchema = {
         'search then sends only those when that costs fewer conditions, so it can stay within the search index\'s 100 ' +
         'conditions). A value named twice, or a second ' +
         'namespace named more than once, is rejected; at most 50 entries. Same `namespace:value` form as `scope`. ' +
-        'Mutually exclusive with `scope` — use `scope` for a single value. Needs API 0.52.0 or later.',
+        'Mutually exclusive with `scope` — use `scope` for a single value.',
     ),
   // Date window.
   createdAfter: z
@@ -240,7 +249,7 @@ const inputSchema = {
 };
 
 // A filter counts only when it narrows the search, by the API's rule: a non-blank string, a number or boolean, an array
-// holding one of those, or a non-empty operator map. context_id and tenant_id do not count: every search applies them.
+// holding one of those, or a non-empty operator map. context_id and tenant_id do not count: the API refuses them.
 const narrows = (v: unknown): boolean => {
   if (typeof v === 'string') return v.trim() !== '';
   if (typeof v === 'number' || typeof v === 'boolean') return true;
@@ -284,7 +293,7 @@ export function searchArgumentRefusal(a: {
   if (a.order !== undefined && a.sortBy === undefined) return "'order' sets the direction of a 'sortBy' order: pass 'sortBy' with it, or leave 'order' out.";
   if (a.sortBy === 'distance' && !hasNear(a.filters)) return "sortBy 'distance' needs a $near filter on a geo field in 'filters'.";
   if (a.query === undefined && !byField && !hasFilter(a.filters)) {
-    return "'query' is required unless 'filters' holds a narrowing filter or 'sortBy' names a field (a blank value, [], context_id and tenant_id do not narrow).";
+    return "'query' is required unless 'filters' holds a narrowing filter or 'sortBy' names a field (a blank value does not narrow; [] and a filter on context_id or tenant_id are refused).";
   }
   const near = nearRefusal(a.filters);
   if (near !== undefined) return near;
@@ -292,7 +301,7 @@ export function searchArgumentRefusal(a: {
   if (byField && !FIELD_ID.test(a.sortBy!)) {
     return "sortBy must be 'distance' or a field id: letters, digits, _ and -, not starting with a digit or -.";
   }
-  if (byField && a.typeName === undefined) return `sortBy '${a.sortBy}' names a field of a type: pass 'typeName' with it.`;
+  if (byField && (a.typeName === undefined || a.typeName.trim() === '')) return `sortBy '${a.sortBy}' names a field of a type: pass 'typeName' with it.`;
   if (a.sortBy !== undefined && a.query !== undefined && a.explicitMode && a.mode !== 'TEXT') {
     return `An ordered search with a query runs in TEXT mode: mode '${a.mode}' cannot be ordered. Leave 'mode' out or pass 'TEXT'.`;
   }
@@ -308,7 +317,7 @@ const hybridSearch: ToolFactory = ({ client, log }) => ({
     'with citations and surrounding context for grounding follow-up reasoning. ' +
     'Narrow with contentTypes/typeName/filters, ownership (userId, and scope for ONE ownership dimension or ' +
     'scopeFilters for several at once — e.g. one client within one org), folder scope, a created date window, ' +
-    'keyword precision (textMode OR/AND/PHRASE, stopwords en/none), relevance floors (minSimilarity/minTextRelevance), uniqueDocuments, ' +
+    'keyword precision (textMode OR/AND/PHRASE, stopwords en/none, stemming), relevance floors (minSimilarity/minTextRelevance), uniqueDocuments, ' +
     'and requireComplete (fail closed on a degraded backend). Order by a field or by distance with sortBy/order ' +
     '(instead of relevance). Tenant-isolated; the caller\'s scoped key fully ' +
     'constrains which content is visible. ARCHIVED (soft-retracted) documents AND records are excluded from ' +
@@ -327,18 +336,20 @@ const hybridSearch: ToolFactory = ({ client, log }) => ({
     'textLegEmpty:true flags that the keyword (BM25) leg matched nothing (all textScores 0) — typically the default ' +
     'PHRASE mode finding no contiguous match for a long natural-language query. Loosen the keyword leg: shorten the ' +
     'query to its key terms, or set textMode "AND" (all terms, higher precision) or "OR" (any term, broad recall); ' +
-    'both leave common English words such as "and" and "the" out of the query unless stopwords is "none". ' +
+    'both leave common English words such as "and" and "the" out of the query unless stopwords is "none". A short ' +
+    'HYBRID query can also find no keyword match because only another form of a word is indexed ("dogs" for "dog"): ' +
+    'set stemming true. ' +
     'Each search is charged per query and, like a write, is refused (402) once the account reaches its monthly credit limit.',
   inputSchema,
   // A pure read — never creates, modifies, or deletes anything server-side.
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
   handler: async (args): Promise<ToolResult> => {
     const limit = (args.limit as number | undefined) ?? MCP_DEFAULT_LIMIT;
-    // The API treats a blank query as no query, and a blank typeName as no typeName: so does this tool.
+    // The API treats a blank query as no query: so does this tool. A blank typeName goes to the API, which refuses it and
+    // names it; dropping it here would search every type without saying so.
     const rawQuery = args.query as string | undefined;
     const query = rawQuery !== undefined && rawQuery.trim() !== '' ? rawQuery : undefined;
-    const rawTypeName = args.typeName as string | undefined;
-    const typeName = rawTypeName !== undefined && rawTypeName.trim() !== '' ? rawTypeName : undefined;
+    const typeName = args.typeName as string | undefined;
     const sortBy = args.sortBy as string | undefined;
     const filters = args.filters as Record<string, unknown> | undefined;
     // An ordered search with a query runs as TEXT (the API refuses HYBRID and SEMANTIC with sortBy), so that is the
@@ -366,6 +377,7 @@ const hybridSearch: ToolFactory = ({ client, log }) => ({
         mode,
         textMode: args.textMode as Vectros.SearchRequest.TextMode | undefined,
         stopwords: args.stopwords as Vectros.SearchRequest.Stopwords | undefined,
+        stemming: args.stemming as boolean | undefined,
         limit,
         offset: args.offset as number | undefined,
         folderId: args.folderId as string | undefined,

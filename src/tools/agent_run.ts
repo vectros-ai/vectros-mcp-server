@@ -15,8 +15,8 @@
  *     prepaid inference balance when it starts and returns what it did not use.
  *
  * Retry safety: every call sends an `Idempotency-Key` (the caller's, or a fresh
- * random one), so the SDK's automatic re-send of a refused start can never start
- * a second run. An agent that retries a whole tool call after losing its answer
+ * random one), so a start that is repeated with the
+ * same key can never start a second run. An agent that retries a whole tool call after losing its answer
  * passes the same `idempotencyKey` to get the first run named back instead of a
  * new paid one.
  *
@@ -105,9 +105,8 @@ const agentRun: ToolFactory = ({ client, log }) => ({
     'you, with your own permissions, and only through the tools the agent lists; set `readOnly` to refuse every ' +
     'tool call that would change data. Cap the run\'s model cost with `maxInferenceCents` (it can only lower the ' +
     'agent\'s own budget). The run is billed: model calls against your inference balance, and a fee per run, tool ' +
-    'calls and run time against your plan. An agent can fetch a page when its definition lists `web_fetch` and your ' +
-    'tenant\'s owner has switched it on; a run of an agent that lists `web_search` is refused while web search is off ' +
-    'on the platform, as it is by default. Returns `{ runId, agentId, agentVersion, status, terminal, reason, ' +
+    'calls and run time against your plan. An agent can search the web when its definition lists `web_search`, ' +
+    'and fetch a page when it lists `web_fetch` and your tenant\'s owner has switched that on. Returns `{ runId, agentId, agentVersion, status, terminal, reason, ' +
     'errorCode, text, toolCalls, charged }`; `charged` carries the run\'s charge and refund in milli-cents (1 cent = 1000). Progress notifications keep the call ' +
     'alive while the run works for a client that resets its timeout on progress; cancelling the call cancels the ' +
     'run once the run is named (almost at once). If `terminal` is false the result arrived ' +
@@ -123,7 +122,6 @@ const agentRun: ToolFactory = ({ client, log }) => ({
     const maxInferenceCents = args.maxInferenceCents as number | undefined;
     const idempotencyKey = (args.idempotencyKey as string | undefined) ?? randomUUID();
     const request: Vectros.CreateRunRequest = {
-      'Idempotency-Key': idempotencyKey,
       agentId,
       agentVersion: args.agentVersion as number | undefined,
       input: { text: args.input as string },
@@ -182,7 +180,7 @@ const agentRun: ToolFactory = ({ client, log }) => ({
 
     try {
       const { data: stream, rawResponse } = await client.agents
-        .createRun(request, { abortSignal: streamAbort.signal })
+        .createRun(request, { abortSignal: streamAbort.signal, headers: { 'Idempotency-Key': idempotencyKey } })
         .withRawResponse();
       headersReceived = true;
       knownRunId = rawResponse.headers.get(RUN_ID_HEADER) ?? undefined;

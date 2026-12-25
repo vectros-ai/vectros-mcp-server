@@ -3,6 +3,76 @@
 All notable changes to `@vectros-ai/mcp-server` are documented here.
 This project adheres to [Semantic Versioning](https://semver.org).
 
+## 1.0.0 — 2026-12-24
+
+### Breaking changes
+
+- **The server is built on version 2 of the MCP SDK** (`@modelcontextprotocol/server` 2.5.0, in place of `@modelcontextprotocol/sdk`).
+  To migrate, if you embed `VectrosMCPServer`: pass `connect()` a transport from `@modelcontextprotocol/server`; for stdio, `StdioServerTransport` from `@modelcontextprotocol/server/stdio`.
+- **`--http` keeps no sessions.** It issues no `mcp-session-id`, and `GET` and `DELETE` on `/mcp` answer `405`. A client that
+  sends each request as a `POST` needs no change.
+- **Filters: the characters of a text range bound.** In `hybrid_search` and `rag_ask`, a text bound of `$gt`, `$gte`, `$lt` or `$lte` can
+  only contain letters, digits and `_ . : + - / @ , # & % =`; any other is refused (`400`). Exact values are not affected.
+- **`hybrid_search` and `rag_ask`: a filter on `context_id` or `tenant_id` is refused** (`400`). It used to be ignored. To migrate:
+  leave it out; a search covers what your credential can read.
+- **`document_ingest` compares ownership before it writes to an existing document.** When `externalId` already names a document and
+  the call passes `scopes` or `userId`, a file upload or a text `upsert` that does not match the stored owner and scopes is refused,
+  and nothing changes. The comparison needs `documents:r`; without it, such a call is refused. To migrate: use `document_update` to
+  change the ownership. With a session token, pass `userId` when you re-upload your own private file.
+- **`document_ingest` uploads local files from a home directory or a file system root only when you choose it.** This applies to you if
+  your client starts the server in `/`, a drive root, your home directory or a folder above it, as Claude Desktop can: `filePath` is
+  refused until you act. To migrate: set `VECTROS_MCP_INGEST_ROOT` to the folder your files are in, in the server's `env` block in
+  `claude_desktop_config.json`, or choose the folder in the settings of the Claude Desktop extension. If you already set the variable,
+  or your client starts the server in a project folder, you need no change.
+- **`rag_ask` refuses unknown keys inside `search`.** The error names the key and the valid ones. They used to be dropped, so a misspelled
+  filter searched without it. To migrate: correct or remove the key.
+- **`record_query` refuses `order` without `field`.** It used to ignore it and list in the usual order. To migrate: leave `order` out of a
+  list.
+
+### Added
+
+- **`record_batch_write` can report an item as `not_attempted`:** the request ran out of time before it started the item. Nothing was
+  written for it; send it again.
+- **Support for the 2026-07-28 MCP protocol revision.** Clients of that revision and 2025-era clients use the same URL and see the same
+  tools.
+- **`record_aggregate`**, a new tool, counts the records of a type on the server, with `sum`, `min`, `max`, `avg` and a count per value of
+  a field. It counts only records your credential can read. The result is exact, or a stated lower bound with a `nextCursor` to continue
+  from. A call with a blank `userId` or `scope` fails with the API's `400`, which names the argument: leave out one you have no value for.
+  Each call is billed as one read for each started 1,000 records it examines or each started 1 MB of data it processes, whichever is
+  larger, and at least one.
+- **`hybrid_search` and `rag_ask` take `stemming`** (in `search` for `rag_ask`). `true` also matches other forms of a word (`dog` finds
+  `dogs`); `false` matches words as written. Left out, it is on in `TEXT` and off in `HYBRID`. It has no effect in `SEMANTIC`.
+- **`document_ingest` takes `scopes` with `filePath`**: the complete list, at most two. `[]` makes the document private to the calling
+  user; left out, the document gets your credential's identity.
+- **`current_identity` and the identity resource list the `mcp-connect` capability**, which a member needs to sign in through a hosted MCP
+  connector.
+- **For hosts that serve the tools themselves:** `createRequestServer` and `handleHostedMcpRequest` take `identity` (the connector and
+  context names shown to clients) and `toolNameHeader` (an `X-` header that carries the tool's name on each API call).
+  `toolAnnotations()` returns the annotations of each built-in tool, and `readOnlyToolNames()` the tools that never write.
+
+### Changed
+
+- **`hybrid_search` no longer leaves out a blank `typeName`.** It searched every type without saying so; the call now fails with the
+  API's `400`, which names the argument. To migrate: leave out a `typeName` you have no value for.
+- **The Claude Desktop extension has an optional setting for the folder the agent may upload local files from.**
+- The `rag_ask` and `document_ask` descriptions cover the model `amazon-ergo-1`. The `document_ingest` description says how to tell when a
+  replacement file is processed or refused.
+- **`record_create`, `folder_create` and `document_ingest` send a create without a key only once.** A create without `externalId` (for a
+  folder, `slug`) used to be sent again after a lost answer, a `408`, a `429` or a `5xx`, and could write a second item. Now the tool
+  returns the error. Look for the item before you call again, or pass a key: with a key a repeat returns the first item.
+- **Built on SDK 1.0.0.**
+- **The setup commands name the tenant** (`vectros bootstrap --tenant live`), which CLI 1.0.0 requires.
+
+### Security
+
+- **`document_ingest` refuses more credential files** in `filePath` mode, in every folder: the Vectros CLI's own folder (`.vectros`),
+  `.mcp.json`, `claude_desktop_config.json` and `.claude.json` with their backups, `.env.*` (also `.env.example`), `.envrc`, `*.pem`,
+  `*.p12`, `*.pfx`, `*.ppk`, a `.key` file with a PEM key, `.git-credentials`, `.pypirc`, `_netrc`, `.credentials.json` and the
+  credentials of the `gcloud` and `gh` commands. To store the text of such a file anyway, pass it as `text`.
+- **The Claude Desktop extension (`.mcpb`) runs exactly the server version it was released with.** A new server version reaches you as a
+  new extension release. To use this, install the new `.mcpb`. The Smithery configuration pins the same version. The server's own
+  dependencies still resolve from npm when it first starts.
+
 ## 0.23.1 — 2026-12-11
 
 ### Security

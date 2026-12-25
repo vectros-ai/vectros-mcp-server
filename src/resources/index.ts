@@ -1,5 +1,5 @@
 /**
- * Resource registry — the v0.2 catalog. Each resource is a factory
+ * Resource registry. Each resource is a factory
  * that the server instantiates with the SDK client + logger + (for
  * the identity resource) the API key + environment.
  *

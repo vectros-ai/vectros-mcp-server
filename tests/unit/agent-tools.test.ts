@@ -43,6 +43,9 @@ const ev = (type: string, fields: Record<string, unknown> = {}, seq = 0) => ({
   ...fields,
 });
 
+/** The idempotency key of a createRun call: a header in its options. */
+const sentKey = (opts: unknown) => (opts as { headers?: Record<string, string> }).headers?.['Idempotency-Key'];
+
 /** A client whose `agents` namespace has only the given methods. */
 function agentsClient(methods: Record<string, (...a: unknown[]) => unknown>) {
   return { agents: methods } as never;
@@ -181,7 +184,7 @@ test('agent_run starts the run, aggregates the stream, and calls nothing but cre
   assert.deepEqual(req.input, { text: 'Which forms are open?' });
   assert.equal(req.budget, undefined, 'no budget sent: the agent\'s own budget applies');
   assert.equal(req.readOnly, undefined);
-  assert.match(String(req['Idempotency-Key']), /^[A-Za-z0-9._:-]{1,128}$/, 'every start carries an idempotency key');
+  assert.match(String(sentKey(requests[0]!.opts)), /^[A-Za-z0-9._:-]{1,128}$/, 'every start carries an idempotency key');
   assert.ok(requests[0]!.opts.abortSignal instanceof AbortSignal, 'the stream can be closed with the call');
 
   const body = parsed(r);
@@ -209,7 +212,7 @@ test('agent_run gives a fresh idempotency key to each call, and forwards a calle
   const terminalOnly = () => events([{ ...ev('run.completed'), terminal: true, status: 'COMPLETED' }]);
   const client = agentsClient({
     createRun: (req: unknown, opts: unknown) =>
-      createRunReturning(terminalOnly(), undefined, (q) => keys.push((q as Record<string, unknown>)['Idempotency-Key']))(
+      createRunReturning(terminalOnly(), undefined, (_q, o) => keys.push(sentKey(o)))(
         req,
         opts,
       ),
@@ -387,10 +390,10 @@ test('agent_run: a 409 replay without a status is named, with terminal false and
 });
 
 test('agent_run: a start that fails with no status names the idempotency key to retry with', async () => {
-  const requests: Array<Record<string, unknown>> = [];
+  const options: unknown[] = [];
   const client = agentsClient({
-    createRun: (req: unknown) => {
-      requests.push(req as Record<string, unknown>);
+    createRun: (_req: unknown, opts: unknown) => {
+      options.push(opts);
       return {
         withRawResponse: async () => {
           throw new TypeError('fetch failed');
@@ -400,7 +403,7 @@ test('agent_run: a start that fails with no status names the idempotency key to 
   });
   const r = await agentRun({ client, log }).handler({ agentId: 'agt_1', input: 'x' }, {});
   assert.equal(r.isError, true);
-  const key = String(requests[0]!['Idempotency-Key']);
+  const key = String(sentKey(options[0]));
   assert.ok(r.content[0]!.text.includes(`idempotencyKey: ${key}`), r.content[0]!.text);
   assert.match(r.content[0]!.text, /A run may have started/);
 });

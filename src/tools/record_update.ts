@@ -5,7 +5,7 @@
  * The caller's `fields` are sent as the patch payload: the server DEEP-MERGES
  * them into the stored payload — keys you send overwrite (recursing into nested
  * objects), a key set to `null` is deleted, and keys you omit are preserved. No
- * read-modify-write and no race window (contrast the old GET-then-full-replace).
+ * read-modify-write and no race window.
  * `typeName`/`schemaId` are immutable and must not be sent on a patch.
  *
  * Optimistic concurrency: pass the `version` you last read as `expectedVersion`.
@@ -45,7 +45,10 @@ const inputSchema = {
   status: z
     .string()
     .optional()
-    .describe('Set the record lifecycle status (e.g. ARCHIVED) — archive/workflow without physical deletion.'),
+    .describe(
+      'Record lifecycle status: `ARCHIVED` takes the record out of search and recall but keeps it stored, readable by ' +
+        'id, by lookup and in lists; `ACTIVE` restores it. Omit to leave it unchanged. To change only the status, pass `fields: {}`.',
+    ),
   expectedVersion: z
     .number()
     .int()
@@ -64,7 +67,7 @@ const recordUpdate: ToolFactory = ({ client, log }) => ({
     'passed to record_create, resolved for you). The provided `fields` are DEEP-MERGED into the existing ' +
     'payload (unspecified fields are preserved; a field set to `null` is deleted). Pass `expectedVersion` ' +
     '(the version you last read) for safe concurrent edits — a stale update is refused (409). Use `status` ' +
-    'to archive without deleting. Requires the key to allow records:u.',
+    '(`ARCHIVED` or `ACTIVE`) to archive or restore without deleting. Requires the key to allow records:u.',
   inputSchema,
   // A JSON Merge Patch — overwrites the fields it names, so it can destroy a prior field
   // value the caller did not mean to lose. Re-applying the same patch converges to the

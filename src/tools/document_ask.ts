@@ -34,7 +34,7 @@ const inputSchema = {
     .min(1)
     .optional()
     .describe(
-      'Max output tokens. claude-haiku-5-5, claude-sonnet-5, claude-sonnet-5-5 and claude-opus-5-5 can reason before they answer; ' +
+      'Max output tokens. claude-haiku-5-5, claude-sonnet-5, claude-sonnet-5-5, claude-opus-5-5 and amazon-ergo-1 can reason before they answer; ' +
         'when they do, the reasoning counts against this limit, so a small value can return little or no text. ' +
         'Leave headroom: 1024 or more for a short answer.',
     ),
@@ -115,7 +115,7 @@ const documentAsk: ToolFactory = ({ client, log }) => ({
       return toolError(
         'document_ask',
         err,
-        'https://docs.vectros.ai/feature-inference#known-limitations',
+        'https://docs.vectros.ai/guides/search-rag/reference#error-codes-inference',
       );
     }
   },

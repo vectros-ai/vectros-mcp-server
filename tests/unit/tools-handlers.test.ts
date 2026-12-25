@@ -602,6 +602,8 @@ test('record_query rejects lookup-mode args supplied without `field` (silently i
     { type: 'ticket', prefix: 'op' },
     { type: 'ticket', sortFrom: '100' },
     { type: 'ticket', sortTo: '200' },
+    { type: 'ticket', order: 'desc' },
+    { recent: true, order: 'asc' },
   ]) {
     const result = await tool.handler(badArgs, {});
     assert.equal(result.isError, true, `expected rejection for ${JSON.stringify(badArgs)}`);
@@ -913,6 +915,28 @@ test('rag_ask calls inference.ragInference with correct args + aggregates answer
   assert.equal(body.answer, 'Hi.');
   assert.ok(body.searchResults);
   assert.ok(body.usage);
+});
+
+test('rag_ask forwards search.stemming, and leaves it unset when not sent', async () => {
+  const s = spy();
+  const client = {
+    inference: {
+      ragInference: async (args: unknown) => {
+        s.record('ragInference', args);
+        return ragStream();
+      },
+    },
+  } as never;
+  const tool = ragAsk({ client, log });
+  await tool.handler({ query: 'dog', search: { mode: 'HYBRID', stemming: true } }, {});
+  await tool.handler({ query: 'dogs', search: { mode: 'TEXT', stemming: false } }, {});
+  await tool.handler({ query: 'dog', search: { mode: 'HYBRID' } }, {});
+  await tool.handler({ query: 'dog' }, {});
+  const sent = (i: number) => (s.calls[i].args as Record<string, unknown>).search as Record<string, unknown>;
+  assert.equal(sent(3).stemming, undefined, 'no search object: nothing sent');
+  assert.equal(sent(0).stemming, true);
+  assert.equal(sent(1).stemming, false);
+  assert.equal(sent(2).stemming, undefined, 'no value: the mode default applies');
 });
 
 test('rag_ask forwards search.stopwords, and leaves it unset when not sent', async () => {
@@ -2174,6 +2198,11 @@ test('document_ingest file mode (replacement, created:false) warns to watch file
     );
     assert.match(String(body._note), /fileItemId/, 'replacement note points at fileItemId as the adoption signal');
     assert.match(String(body._note), /downloadExpires/, 'replacement note warns about stale download URLs');
+    for (const text of [String(body._note), tool.description]) {
+      assert.match(text, /until `?extraction`? is present/, 'adopted is not finished: wait for extraction');
+      assert.match(text, /FAILED before th/, 'FAILED ends the wait unless it was there before');
+      assert.match(text, /`?indexFailure\.code`? SUBSCRIPTION_LIMIT_EXCEEDED/, 'a refused file is named');
+    }
   } finally {
     globalThis.fetch = originalFetch;
     await unlink(tmpFile).catch(() => {});
@@ -3099,6 +3128,23 @@ test('hybrid_search forwards textMode + minTextRelevance + requireComplete', asy
   assert.equal(a.requireComplete, true);
 });
 
+test('hybrid_search forwards stemming, and leaves it unset when the agent does not send it', async () => {
+  const s = spy();
+  const client = {
+    search: { content: async (args: unknown) => { s.record('content', args); return { results: [] }; } },
+  } as never;
+  const tool = hybridSearch({ client, log });
+  await tool.handler({ query: 'dog', mode: 'HYBRID', stemming: true }, {});
+  await tool.handler({ query: 'dogs', mode: 'TEXT', stemming: false }, {});
+  await tool.handler({ query: 'dog', mode: 'HYBRID' }, {});
+  await tool.handler({ query: 'dog', mode: 'SEMANTIC', stemming: true }, {});
+  assert.equal((s.calls[0].args as Record<string, unknown>).stemming, true);
+  assert.equal((s.calls[1].args as Record<string, unknown>).stemming, false);
+  assert.equal((s.calls[2].args as Record<string, unknown>).stemming, undefined, 'no value: the mode default applies');
+  assert.equal((s.calls[3].args as Record<string, unknown>).stemming, true,
+    'SEMANTIC: forwarded as sent, not refused here (the API accepts it and it has no effect there)');
+});
+
 test('hybrid_search forwards stopwords, and leaves it unset when the agent does not send it', async () => {
   const s = spy();
   const client = {
@@ -3673,7 +3719,7 @@ test('hybrid_search forwards exactly the pre-existing arguments for a plain call
   assert.deepEqual(sent, { query: 'q', mode: 'HYBRID', limit: 5, typeName: 'invoice', filters: { status: 'open' } });
 });
 
-test('hybrid_search: a blank query or typeName counts as none, as the API treats it', async () => {
+test('hybrid_search: a blank query counts as none, as the API treats it, and a sortBy with a blank typeName is refused', async () => {
   const s = spy();
   const client = { search: { content: async (args: unknown) => (s.record('search.content', args), { results: [] }) } } as never;
   const tool = hybridSearch({ client, log });
@@ -3851,12 +3897,12 @@ test('hybrid_search refuses the $near filters the API refuses: more than one, no
   assert.equal(s.calls.length, 3);
 });
 
-test('hybrid_search: a blank typeName on a plain call is not sent', async () => {
+test('hybrid_search: a blank typeName is sent as it is, so the API refuses it by name instead of searching every type', async () => {
   const s = spy();
   const client = { search: { content: async (args: unknown) => (s.record('search.content', args), { results: [] }) } } as never;
   const tool = hybridSearch({ client, log });
   for (const typeName of ['', '   ']) await tool.handler({ query: 'q', typeName }, {});
-  assert.deepEqual(s.calls.map((c) => (c.args as Record<string, unknown>).typeName), [undefined, undefined]);
+  assert.deepEqual(s.calls.map((c) => (c.args as Record<string, unknown>).typeName), ['', '   ']);
 });
 
 test('hybrid_search: a null value, an object inside an array and a $near inside an array do not narrow', async () => {

@@ -17,8 +17,10 @@
  */
 export { VectrosMCPServer, type VectrosMCPServerOptions } from './server.js';
 export { createRequestServer, handleHostedMcpRequest, type RequestServerOptions, type HandleRequestOptions } from './hosted.js';
+export { type ConnectorIdentity, MAX_CONNECTOR_NAME, MAX_CONTEXT_NAME } from './connector-identity.js';
 export { createStdioTransport } from './transport/stdio.js';
 export { createLogger, type Logger } from './log.js';
 export { InvalidApiKeyError, type KeyPrefix, type KeyEnv } from './auth.js';
 export { TOOL_NAMES, type ToolName } from './tools/index.js';
+export { toolAnnotations, readOnlyToolNames } from './tools/annotations.js';
 export { RESOURCE_NAMES, type ResourceName } from './resources/index.js';

@@ -45,8 +45,9 @@ const inputSchema = {
         'When `providerAlias` is set, this instead names the model on that provider\'s own id space.',
     ),
   providerAlias: providerAliasInput,
+  // Strict: an unknown key in here is refused, as at the top level, instead of being dropped.
   search: z
-    .object({
+    .strictObject({
       mode: z.enum(['HYBRID', 'TEXT', 'SEMANTIC']).optional().describe('Retrieval mode. Default HYBRID.'),
       stopwords: z
         .enum(['en', 'none'])
@@ -54,6 +55,13 @@ const inputSchema = {
         .describe(
           'Applies to TEXT mode retrieval: "en", the default, leaves common English words (such as and, the, of and to) ' +
             'out of the keyword query; "none" keeps every word. A query made only of such words is searched as sent.',
+        ),
+      stemming: z
+        .boolean()
+        .optional()
+        .describe(
+          'Whether keyword retrieval also matches other forms of each word (true: "dog" finds "dogs") in items indexed with a ' +
+            'stemmed copy; false matches words as written. Default: true in TEXT, false in HYBRID. No effect in SEMANTIC.',
         ),
       limit: z
         .number()
@@ -90,7 +98,7 @@ const inputSchema = {
             '`scope` alone cannot express. One namespace may be named more than once, meaning any of its ' +
             'values: ["org:a", "org:b"] grounds on content in either org. A value named twice, or a second ' +
             'namespace named more than once, is rejected; at most 50 entries. Mutually exclusive with ' +
-            '`scope`. Needs API 0.52.0 or later.',
+            '`scope`.',
         ),
       folderId: z.string().optional().describe('Restrict retrieval to this exact folder.'),
       rootFolderId: z.string().optional().describe('Restrict retrieval to this folder and all its descendants.'),
@@ -106,8 +114,9 @@ const inputSchema = {
         .describe(
           'Field-level metadata filters (AND-combined). Value = scalar (equality), array (OR-set), or operator ' +
             'map ($eq/$ne/$gt/$gte/$lt/$lte, $in/$nin). e.g. {"status":"open"}. A string bound for $gt/$gte/$lt/$lte ' +
-            'is refused (400) if it is blank, is the word TO, or contains `*`, a control character or whitespace other ' +
-            'than a plain space; leave a side out for an open range.',
+            'can only contain letters, digits and _ . : + - / @ , # & % = (400 otherwise, and for an empty bound or the ' +
+            'word TO); leave a side out for an open range. A filter on context_id or tenant_id is refused (400): ' +
+            'retrieval covers what your credential can read.',
         ),
       createdAfter: z
         .string()
@@ -134,7 +143,7 @@ const inputSchema = {
     .min(1)
     .optional()
     .describe(
-      'Max output tokens. claude-haiku-5-5, claude-sonnet-5, claude-sonnet-5-5 and claude-opus-5-5 can reason before they answer; ' +
+      'Max output tokens. claude-haiku-5-5, claude-sonnet-5, claude-sonnet-5-5, claude-opus-5-5 and amazon-ergo-1 can reason before they answer; ' +
         'when they do, the reasoning counts against this limit, so a small value can return little or no text. ' +
         'Leave headroom: 1024 or more for a short answer.',
     ),
@@ -145,7 +154,7 @@ const inputSchema = {
     .optional()
     .describe(
       'Sampling temperature (0.0–1.0). Default 0.3 — lower favors deterministic, retrieval-grounded answers. ' +
-        'The platform ignores it for claude-haiku-5-5, claude-sonnet-5, claude-sonnet-5-5 and claude-opus-5-5, which sample at their own default; ' +
+        'The platform ignores it for claude-haiku-5-5, claude-sonnet-5, claude-sonnet-5-5, claude-opus-5-5 and amazon-ergo-1, which sample at their own default; ' +
         'it applies to models that accept a temperature, such as claude-haiku-4-5.',
     ),
 };
@@ -202,6 +211,7 @@ const ragAsk: ToolFactory = ({ client, log }) => ({
         createdBefore?: string;
         requireComplete?: boolean;
         stopwords?: string;
+        stemming?: boolean;
       };
       const search: Vectros.RagSearch = {
         mode: searchArg.mode ?? 'HYBRID',
@@ -218,6 +228,7 @@ const ragAsk: ToolFactory = ({ client, log }) => ({
         createdBefore: searchArg.createdBefore,
         requireComplete: searchArg.requireComplete,
         stopwords: searchArg.stopwords as Vectros.RagSearch.Stopwords | undefined,
+        stemming: searchArg.stemming,
       };
       const stream = (await client.inference.ragInference({
         query: args.query as string,
@@ -276,7 +287,7 @@ const ragAsk: ToolFactory = ({ client, log }) => ({
       return toolError(
         'rag_ask',
         err,
-        'https://docs.vectros.ai/feature-inference#known-limitations',
+        'https://docs.vectros.ai/guides/search-rag/reference#error-codes-inference',
       );
     }
   },

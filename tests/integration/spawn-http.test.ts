@@ -80,7 +80,7 @@ test('cli-http REFUSES to bind a non-loopback host with no bearer token (exit 1)
 });
 
 test('cli-http exits 2 (not hangs) when startup ping validation fails (sibling of the CLI exit-race fix)', async () => {
-  // startHttpTransport internally awaits mcpServer.connect(), which awaits a
+  // startHttpTransport checks the credential once before listening, which awaits a
   // GET /v1/ping when validateOnStart is true — the same "await a fetch, then
   // fail" shape that raced libuv on Windows and corrupted the exit code in
   // @vectros-ai/cli. Fixed the same way (process.exitCode instead of
@@ -191,6 +191,68 @@ test('spawn cli-http binary serves /healthz', async () => {
   } finally {
     child.kill('SIGTERM');
     // Wait briefly for shutdown — don't leave a zombie.
+    await new Promise<void>((resolve) => {
+      const t = setTimeout(() => {
+        child.kill('SIGKILL');
+        resolve();
+      }, 2000);
+      child.once('exit', () => {
+        clearTimeout(t);
+        resolve();
+      });
+    });
+  }
+});
+
+/** The tool names a 2025-era client (`initialize`, then `tools/list`) and a client pinned to 2026-07-28 each list. */
+async function namesInBothEras(port: number): Promise<{ legacy: string[]; modern: string[] }> {
+  const url = `http://127.0.0.1:${port}/mcp`;
+  const post = async (body: unknown) => {
+    const r = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+      body: JSON.stringify(body),
+    });
+    const text = await r.text();
+    assert.equal(r.status, 200, text);
+    const json = text.startsWith('{') ? text : ((text.match(/^data: (.*)$/m) ?? [])[1] ?? '');
+    return (JSON.parse(json) as { result: Record<string, unknown> }).result;
+  };
+  await post({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 't', version: '0' } } });
+  const legacy = ((await post({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} })).tools as Array<{ name: string }>).map((t) => t.name);
+
+  const { Client, StreamableHTTPClientTransport } = await import('@modelcontextprotocol/client');
+  const client = new Client({ name: 'spawn-http', version: '0' }, { versionNegotiation: { mode: { pin: '2026-07-28' } } });
+  const transport = new StreamableHTTPClientTransport(new URL(url));
+  await client.connect(transport);
+  try {
+    assert.equal(transport.protocolVersion, '2026-07-28');
+    return { legacy, modern: (await client.listTools()).tools.map((t) => t.name) };
+  } finally {
+    await client.close();
+  }
+}
+
+test('cli-http honours VECTROS_MCP_TOOLS on every request, in both protocol eras', async () => {
+  const port = await getFreePort();
+  const { child, getStderr } = spawnHttp({
+    VECTROS_MCP_HTTP_HOST: '127.0.0.1',
+    VECTROS_MCP_HTTP_PORT: String(port),
+    VECTROS_MCP_TOOLS: 'list_schemas,current_identity',
+  });
+  try {
+    const deadline = Date.now() + 5000;
+    let up = false;
+    while (!up && Date.now() < deadline) {
+      up = await fetch(`http://127.0.0.1:${port}/healthz`).then((r) => r.status === 200, () => false);
+      if (!up) await new Promise<void>((r) => setTimeout(r, 100));
+    }
+    assert.ok(up, `cli-http never listened; stderr: ${getStderr()}`);
+    const { legacy, modern } = await namesInBothEras(port);
+    assert.deepEqual(legacy.sort(), ['current_identity', 'list_schemas']);
+    assert.deepEqual(modern.sort(), ['current_identity', 'list_schemas']);
+  } finally {
+    child.kill('SIGTERM');
     await new Promise<void>((resolve) => {
       const t = setTimeout(() => {
         child.kill('SIGKILL');

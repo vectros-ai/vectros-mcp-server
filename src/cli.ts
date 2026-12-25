@@ -133,15 +133,14 @@ async function main(): Promise<void> {
   // the event loop drain naturally.
   //
   // ⚠️ DESIGN CONSTRAINT — do not "fix" this by moving the
-  // SIGINT/SIGTERM registration below to before this block. It was tried twice
-  // and reverted both times; read this before trying a third:
+  // SIGINT/SIGTERM registration below to before this block:
   //
   // The /v1/ping fetch this awaits (identity.ts) has NO timeout and NO
   // AbortController — it's an unbounded `await fetch(...)`. That rules out
   // the seemingly-obvious "register early, make shutdown() exitCode-safe
   // too" fix: shutdown()'s own process.exit(0) would then be reachable
   // WHILE this fetch is still in flight (a signal arriving mid-connect),
-  // reintroducing the exact crash this file exists to fix, just via a
+  // bringing back the crash described above from a
   // different call site. Converting shutdown()'s exit to exitCode instead
   // doesn't rescue it either — without an abort, the process would then
   // hang indefinitely waiting for a fetch that may never settle, trading a

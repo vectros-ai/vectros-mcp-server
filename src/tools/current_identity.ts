@@ -7,32 +7,23 @@
  * stay in lockstep. See `resolveIdentity` for the
  * graceful-degradation contract details.
  *
- * Response shape (the extended /v1/ping ships this in full today):
- * status, tenantId, environment, principalType, principalKeyId,
+ * Response shape: status, tenantId, environment, principalType, principalKeyId,
  * principalLabel?, allowedActions?, dataScope? ({ userId, scopes[] }),
- * tokenExpiresAt?.
+ * tokenExpiresAt?, apiVersion?.
  *
- * The resolver still merges over a client-side derived shape (status +
+ * The resolver merges over a client-side derived shape (status +
  * environment + principalType) so the no-fetch path — a test mock or a
  * programmatic embedder that omits apiKey/environment — degrades cleanly
  * rather than throwing; see resolveIdentity's contract.
  *
  * `mcpServerVersion` + `sdkVersion` are always client-derived — see
- * build-info.ts — never fetched from the backend, which has no way to know
- * what a given MCP server binary shipped with. The server-side `apiVersion`
- * leg (the deployed API build id) is a separate, backend-reported concept
- * and does not ship here — a backend change, tracked separately from this
- * package's own version reporting (which already ships).
+ * build-info.ts — never fetched from the API, which has no way to know
+ * what a given MCP server binary shipped with. `apiVersion` is the API's own.
  *
- * API 0.40.0 note: a scope clause can now also carry `granted_capabilities`
- * (`member-lifecycle` / `forensic-read` / `context-directory-read` /
- * `delegate-mint`, joined by `delegate-principal-stamp` in 0.42.0) — a THIRD
- * reach dimension alongside `allowedActions` and `dataScope`. `/v1/ping` does
- * not report it as of this SDK pin, so it is
- * absent here too (nothing to merge through) — `allowedActions` + `dataScope`
- * is not the complete picture for a credential that holds one. Once the
- * backend adds it to `PingResponse`, the `[key: string]: unknown` pass-through
- * in `IdentityShape` picks it up with no MCP server change.
+ * A scope clause can also carry `granted_capabilities`, a reach dimension
+ * alongside `allowedActions` and `dataScope` that `/v1/ping` does not report.
+ * The tool description names them, so a caller knows the two fields can
+ * understate a credential's reach.
  */
 import type { ToolFactory, ToolResult } from './types.js';
 import { toolError } from './errors.js';
@@ -42,17 +33,19 @@ const inputSchema = {
   // No args — current_identity describes the current credential.
 };
 
-const currentIdentity: ToolFactory = ({ log, apiKey, environment }) => ({
+const currentIdentity: ToolFactory = ({ log, apiKey, environment, apiHeaders }) => ({
   name: 'current_identity',
   title: 'Current identity (tenant + principal scope)',
   description:
     "Describe the credential the MCP server is operating under. Returns tenantId, environment " +
     "(staging|production), principalType (root_key|scoped_key|token), principalKeyId, principalLabel, " +
-    "and (for scoped credentials) allowedActions plus dataScope — the credential's verb+ownership reach " +
-    "as { userId, scopes[] }, where each scope is a `namespace:value` string (e.g. \"org:<uuid>\"). Note: " +
+    "allowedActions (scoped_key only: its verbs, not narrowed by data scope), dataScope (scoped_key only, when the key is " +
+    "bound to an owner: { userId, scopes[] }, where each scope is a `namespace:value` string, e.g. \"org:<uuid>\"; for a " +
+    "token, its absence does not mean the token is unrestricted), " +
+    "tokenExpiresAt (token only, seconds since the Unix epoch) and apiVersion (the API's version number, the same number as the SDKs). Note: " +
     "this does not include granted_capabilities (member-lifecycle / forensic-read / " +
-    "context-directory-read / delegate-mint, as of API 0.40.0, joined by delegate-principal-stamp " +
-    "in 0.42.0, trigger-control-plane-grant in 0.44.0, public-publish and script-egress-declare in 0.50.0, and write-policy-declare in 0.51.0) — a separate reach dimension a scope clause can carry that " +
+    "context-directory-read / delegate-mint / delegate-principal-stamp / " +
+    "trigger-control-plane-grant / public-publish / script-egress-declare / write-policy-declare / mcp-connect) — a separate reach dimension a scope clause can carry that " +
     "/v1/ping does not report, so allowedActions+dataScope may understate a " +
     "credential's true reach. Also reports mcpServerVersion (this server's own package version) and " +
     "sdkVersion (the bundled @vectros-ai/sdk version) so a caller can tell what build it's talking to. " +
@@ -63,7 +56,7 @@ const currentIdentity: ToolFactory = ({ log, apiKey, environment }) => ({
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
   handler: async (): Promise<ToolResult> => {
     try {
-      const identity = await resolveIdentity({ log, apiKey, environment });
+      const identity = await resolveIdentity({ log, apiKey, environment, headers: apiHeaders?.() });
       return {
         content: [{ type: 'text', text: JSON.stringify(identity, null, 2) }],
       };

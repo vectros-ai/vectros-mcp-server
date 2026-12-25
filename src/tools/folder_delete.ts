@@ -7,14 +7,7 @@
  * true) cannot be deleted — the API rejects it and the tool surfaces the error.
  *
  * The folder must also be EMPTY — no documents, no records, and no sub-folders.
- * API 0.43.0 widened this considerably, and the widening matters more here than
- * it does to most callers: the old guard saw sub-folders and FILE-BACKED
- * documents only, and was blind to TEXT-INGESTED documents and to records. A
- * delete that hit one of those returned 204 and orphaned the contents behind a
- * folderId that no longer resolved; it is now refused. Text-inline ingest is
- * this server's own default document path (document_ingest), so folders this
- * server filled are exactly the ones whose deletes used to succeed and now do
- * not. This is the most common way the call fails, so the description states it
+ * This is the most common way the call fails, so the description states it
  * rather than leaving an agent to infer that "protected" is the only refusal.
  *
  * One trap the description cannot fully solve: the emptiness guard counts

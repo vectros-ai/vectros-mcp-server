@@ -56,7 +56,7 @@ export default defineConfig({
   noExternal: ['@vectros-ai/sdk'],
   // These stay external — installed by the user via `npm install` or
   // `npx -y @vectros-ai/mcp-server`.
-  external: ['@modelcontextprotocol/sdk', 'zod', 'pino'],
+  external: ['@modelcontextprotocol/server', 'zod', 'pino'],
   // Build-time provenance stamp — consumed by src/build-info.ts.
   define: {
     __MCP_VERSION__: JSON.stringify(ownVersion),

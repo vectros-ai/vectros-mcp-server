@@ -12,11 +12,10 @@
  *   { event: 'done',  inputTokens, outputTokens, model, ...credits }
  *   { event: 'error', message: '...', code: '...' }
  *
- * NOTE (SDK 0.23): the delta field is `delta` (NOT `text`), and `done`
+ * NOTE: the delta field is `delta` (NOT `text`), and `done`
  * carries flat token/billing fields (NOT a nested `usage` object). Reading
- * the pre-0.23 names silently aggregates an EMPTY answer — the SDK stream is
- * consumed via an `as` cast so tsc can't catch the drift; only a live smoke
- * does.
+ * other names silently aggregates an EMPTY answer: the SDK stream is
+ * consumed via an `as` cast, so tsc can't catch it.
  *
  * This helper:
  *   1. Iterates the stream.
@@ -101,7 +100,7 @@ export async function consumeStream<T extends SseEvent>(
         break;
       }
       case 'content_delta': {
-        // SDK 0.23: the chunk field is `delta` (was `text` pre-0.23).
+        // The chunk field is `delta`.
         const delta = (ev as { delta?: string }).delta ?? '';
         answer += delta;
         if (onProgress) {
@@ -115,7 +114,7 @@ export async function consumeStream<T extends SseEvent>(
         break;
       }
       case 'done': {
-        // SDK 0.23: `done` carries flat token/billing fields (inputTokens,
+        // `done` carries flat token/billing fields (inputTokens,
         // outputTokens, model, …credits) — not a nested `usage`. Capture the
         // whole payload minus the discriminator.
         const { event: _e, ...rest } = ev;

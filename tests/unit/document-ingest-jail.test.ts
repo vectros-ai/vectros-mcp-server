@@ -8,7 +8,7 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, symlink, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, parse } from 'node:path';
 import pino from 'pino';
 
 import documentIngest from '../../src/tools/document_ingest.js';
@@ -130,26 +130,26 @@ test('rejects a symlink that escapes the root', async (t) => {
 test('rejects a denied sensitive path even INSIDE the root (.aws/credentials)', async () => {
   const r = await tool().handler({ title: 'X', filePath: join(root, '.aws', 'credentials') }, {});
   assert.equal(r.isError, true);
-  assert.match(r.content[0].text, /denied sensitive-path pattern/);
+  assert.match(r.content[0].text, /credential file/);
 });
 
 test('rejects a denied sensitive basename even INSIDE the root (.env)', async () => {
   const r = await tool().handler({ title: 'X', filePath: join(root, '.env') }, {});
   assert.equal(r.isError, true);
-  assert.match(r.content[0].text, /denied sensitive-path pattern/);
+  assert.match(r.content[0].text, /credential file/);
 });
 
 test('rejects a denied segment nested in a subdirectory (sub/.ssh/id_rsa)', async () => {
   const r = await tool().handler({ title: 'X', filePath: join(root, 'sub', '.ssh', 'id_rsa') }, {});
   assert.equal(r.isError, true);
-  assert.match(r.content[0].text, /denied sensitive-path pattern/);
+  assert.match(r.content[0].text, /credential file/);
 });
 
 test('rejects mid-path traversal that normalizes onto a denied file (sub/../.env)', async () => {
   // resolve() collapses `sub/..` to the root, landing on .env → denylist fires.
   const r = await tool().handler({ title: 'X', filePath: 'sub/../.env' }, {});
   assert.equal(r.isError, true);
-  assert.match(r.content[0].text, /denied sensitive-path pattern/);
+  assert.match(r.content[0].text, /credential file/);
 });
 
 test('rejects the ingest root itself as the target', async () => {
@@ -162,4 +162,105 @@ test('rejects a non-existent file under the root with a clear message', async ()
   const r = await tool().handler({ title: 'X', filePath: join(root, 'nope.txt') }, {});
   assert.equal(r.isError, true);
   assert.match(r.content[0].text, /Cannot read filePath/);
+});
+
+/** Runs `fn` as a server started in `cwd`, for a user whose home is `home`, with the variable set to `setting` or not set. */
+async function startedIn<T>(cwd: string, home: string, setting: string | undefined, fn: () => Promise<T>): Promise<T> {
+  const names = ['HOME', 'USERPROFILE', 'VECTROS_MCP_INGEST_ROOT'] as const;
+  const before = { cwd: process.cwd(), env: names.map((n) => process.env[n]) };
+  process.chdir(cwd);
+  process.env.HOME = process.env.USERPROFILE = home;
+  if (setting === undefined) delete process.env.VECTROS_MCP_INGEST_ROOT;
+  else process.env.VECTROS_MCP_INGEST_ROOT = setting;
+  try {
+    return await withStubbedFetch(fn);
+  } finally {
+    process.chdir(before.cwd);
+    names.forEach((n, i) => {
+      if (before.env[i] === undefined) delete process.env[n];
+      else process.env[n] = before.env[i];
+    });
+  }
+}
+
+const upload = (filePath: string) => {
+  const { calls, client } = recordingClient();
+  return documentIngest({ client, log, transport: 'stdio' })
+    .handler({ title: 'X', filePath }, {})
+    .then((r) => ({ r, calls }));
+};
+
+test('started in the home directory, above it or in a file system root, with no folder set: refused, and the text names the setting', async () => {
+  const file = join(root, 'ok.txt');
+  for (const cwd of [root, dirname(root), parse(root).root]) {
+    for (const setting of [undefined, '', '  ']) {
+      const { r, calls } = await startedIn(cwd, root, setting, () => upload(file));
+      assert.equal(r.isError, true, cwd);
+      assert.match(r.content[0].text, /set VECTROS_MCP_INGEST_ROOT to the full path of the folder/);
+      assert.equal(calls.length, 0);
+    }
+  }
+});
+
+test('the same folders work once they are set, and a refused file stays refused', async () => {
+  for (const setting of [root, dirname(root), parse(root).root]) {
+    const ok = await startedIn(parse(root).root, root, setting, () => upload(join(root, 'ok.txt')));
+    assert.ok(!ok.r.isError, `${setting}: ${JSON.stringify(ok.r)}`);
+    const env = await startedIn(parse(root).root, root, setting, () => upload(join(root, '.env')));
+    assert.match(env.r.content[0].text, /credential file/);
+    assert.equal(env.calls.length, 0);
+  }
+});
+
+test('started in a folder below home, with no folder set: works as before', async () => {
+  const { r } = await startedIn(join(root, 'sub'), root, undefined, () => upload('nested.txt'));
+  assert.ok(!r.isError, JSON.stringify(r));
+  // A file that is not there, or is elsewhere: the text says how to choose the folder.
+  for (const p of ['missing.txt', join(root, 'ok.txt')]) {
+    const other = await startedIn(join(root, 'sub'), root, undefined, () => upload(p));
+    assert.match(other.r.content[0].text, /No folder is set.*set VECTROS_MCP_INGEST_ROOT to the full path/, p);
+  }
+});
+
+test('a home directory reached through a symbolic link is still recognized', async (t) => {
+  const link = `${root}-home`;
+  try {
+    await symlink(root, link, 'dir');
+  } catch {
+    t.skip('symlink not created in this environment');
+    return;
+  }
+  try {
+    const { r } = await startedIn(root, link, undefined, () => upload(join(root, 'ok.txt')));
+    assert.match(r.content[0].text, /set VECTROS_MCP_INGEST_ROOT/);
+  } finally {
+    await rm(link);
+  }
+});
+
+test('the added credential files are refused, by name, through a link in either direction, and a .key file by its content', async () => {
+  await mkdir(join(root, '.vectros'), { recursive: true });
+  await writeFile(join(root, '.vectros', 'cli-auth.json'), '{"refresh":"x"}');
+  for (const f of ['.mcp.json', '.env.local', 'server.pem']) await writeFile(join(root, f), 'secret');
+  await writeFile(join(root, 'server.key'), '-----BEGIN TEST-----');
+  await writeFile(join(root, 'deck.key'), 'PK slides');
+  const refused = ['.vectros/cli-auth.json', '.mcp.json', '.env.local', 'server.pem', 'server.key'];
+  try {
+    await symlink(join(root, '.mcp.json'), join(root, 'harmless.txt'));
+    await symlink(join(root, 'ok.txt'), join(root, '.env.linked'));
+    await writeFile(join(root, 'material.txt'), '-----BEGIN TEST-----');
+    await symlink(join(root, 'material.txt'), join(root, 'linked.key'));
+    refused.push('harmless.txt', '.env.linked', 'linked.key');
+  } catch {
+    // No privilege to create links here: the names above still count.
+  }
+  for (const f of refused) {
+    const { calls, client } = recordingClient();
+    const r = await documentIngest({ client, log, transport: 'stdio', ingestRoot: root }).handler({ title: 'X', filePath: f }, {});
+    assert.equal(r.isError, true, f);
+    assert.match(r.content[0].text, /credential file/, f);
+    assert.equal(calls.length, 0, f);
+  }
+  const deck = await withStubbedFetch(() => tool().handler({ title: 'X', filePath: 'deck.key' }, {}));
+  assert.ok(!deck.isError, 'a Keynote file is not a key');
 });

@@ -14,8 +14,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { Client } from '@modelcontextprotocol/client';
+import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { resolve } from 'node:path';
 
 const CLI_PATH = resolve(__dirname, '../../dist/cli.js');
@@ -85,6 +85,8 @@ test('spawn stdio server + handshake + list_tools', async () => {
         'agent_list',
         'agent_run',
         'run_get',
+        // 1.0.0 SDK adoption
+        'record_aggregate',
       ].sort(),
     );
 
@@ -139,6 +141,7 @@ test('spawn stdio server + handshake + list_tools', async () => {
     const READ_TOOLS = [
       'hybrid_search',
       'record_query',
+      'record_aggregate',
       'record_batch_get',
       'list_schemas',
       'document_get',

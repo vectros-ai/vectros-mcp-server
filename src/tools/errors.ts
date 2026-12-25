@@ -82,7 +82,7 @@ function asErrorBody(body: unknown): VectrosErrorBody | undefined {
 /**
  * Format an unknown error into a tool result. Pulls out the Vectros SDK's
  * parsed error body — the actionable server `message`, the typed `errorCode`
- * an agent can branch on (0.36.0: `INSUFFICIENT_BALANCE` vs
+ * an agent can branch on (`INSUFFICIENT_BALANCE` vs
  * `SUBSCRIPTION_LIMIT_EXCEEDED` on inference 402s; the placement/identity 403s;
  * the 64-bit-range 400s), and the `requestId` to quote to support.
  *

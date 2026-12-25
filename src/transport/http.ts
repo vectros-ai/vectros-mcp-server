@@ -1,32 +1,31 @@
 /**
- * Streamable HTTP transport (v0.2+).
+ * Streamable HTTP transport.
  *
- * Wraps the MCP SDK's `StreamableHTTPServerTransport` in a Node
- * `http.Server` that routes `POST /mcp` + `GET /mcp` to the
- * SDK's request handler.
+ * A Node `http.Server` that routes `/mcp` to the MCP SDK v2 HTTP handler (`createMcpHandler`), which
+ * serves both protocol eras on the same URL: a 2026-07-28 client (`server/discover`) on the modern path and a 2025-era
+ * client (`initialize`) on the stateless legacy path. Each request gets its own server, built by `createServer`.
  *
- * **v0.2 single-tenant model:** the MCP server uses the env
+ * **Single credential:** the MCP server uses the env
  * `VECTROS_API_KEY` for all upstream Vectros calls — the
  * Authorization header on incoming HTTP requests is NOT mapped to
- * an upstream credential (that's a v1.0+ multi-tenant feature). The
+ * an upstream credential. The
  * optional `bearerToken` opt provides client-to-server auth: if set,
  * incoming requests must present `Authorization: Bearer <token>`
  * matching exactly, or they get a 401. Recommended for any
  * deployment beyond localhost.
  *
- * **Stateful sessions:** the SDK generates a session ID per
- * initialization (uses `crypto.randomUUID()`). Session ID flows back
- * to the client in response headers; subsequent requests carry it
- * in `mcp-session-id` header. Session state is in-memory.
+ * **Stateless:** no session is kept (SDK v2: the 2026-07-28 revision has no sessions, and the legacy path is served
+ * statelessly). No `mcp-session-id` is issued, and a `GET` event stream or a `DELETE` of a session is answered `405`.
  *
- * Health check: `GET /` returns 200 with a simple JSON body. Useful
+ * Health check: `GET /` or `GET /healthz` returns 200 with a simple JSON body. Useful
  * for k8s readiness probes, ALB target groups, etc.
  */
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createServer, type IncomingMessage, type ServerResponse, type Server as HttpServer } from 'node:http';
-import { randomUUID } from 'node:crypto';
-import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import { createMcpHandler } from '@modelcontextprotocol/server';
 import type { Logger } from '../log.js';
-import type { VectrosMCPServer } from '../server.js';
+import { protocolServerOf, validateCredentialsOf, type VectrosMCPServer } from '../server.js';
+import { drainRequest, handlerErrorLevel, toWebRequest, writeWebResponse } from './node-web.js';
 
 export interface HttpTransportOptions {
   /** Port to listen on. Default 8765. */
@@ -45,7 +44,7 @@ export interface HttpTransportOptions {
    * host:port + localhost aliases that are always allowed). Used for
    * DNS-rebinding protection — a request whose Host is not in the
    * allow-list is rejected with 403. Reverse-proxy deployments set
-   * this to the public hostname(s). See {@link VECTROS_MCP_HTTP_ALLOWED_HOSTS}.
+   * this to the public hostname(s). See `VECTROS_MCP_HTTP_ALLOWED_HOSTS`.
    */
   allowedHosts?: string[];
   /**
@@ -53,12 +52,19 @@ export interface HttpTransportOptions {
    * http(s) origins of the allowed hosts). A request that PRESENTS an
    * Origin not in the allow-list is rejected with 403; a request with
    * NO Origin (non-browser MCP clients) is allowed. See
-   * {@link VECTROS_MCP_HTTP_ALLOWED_ORIGINS}.
+   * `VECTROS_MCP_HTTP_ALLOWED_ORIGINS`.
    */
   allowedOrigins?: string[];
-  /** MCP server instance to handle requests. */
+  /**
+   * The server whose credential is checked once at start (`validateCredentials`, when `validateOnStart` is set). It
+   * does not serve requests: each request gets its own server from `createServer`.
+   */
   mcpServer: VectrosMCPServer;
-  /** Logger; defaults to a no-op if missing. */
+  /** Builds the server for one request (the same options as `mcpServer`, with no start-up check). */
+  createServer: () => VectrosMCPServer;
+  /** Check the credential once before listening (GET /v1/ping). Default true. */
+  validateOnStart?: boolean;
+  /** Logger. Required. */
   log: Logger;
 }
 
@@ -166,6 +172,9 @@ function splitList(value: string[] | undefined): string[] {
   return (value ?? []).flatMap((v) => v.split(',')).map((s) => s.trim()).filter(Boolean);
 }
 
+/** The origin the Web `Request` handed to the SDK is built on; see the `/mcp` route. */
+const REQUEST_ORIGIN = 'http://mcp.invalid';
+
 /**
  * Construct + start an HTTP server bound to the MCP server. Resolves
  * when the socket is listening (after `server.listen` 'listening'
@@ -182,13 +191,31 @@ export async function startHttpTransport(opts: HttpTransportOptions): Promise<Ht
   let allowedHosts = new Set<string>();
   let allowedOrigins = new Set<string>();
 
-  // Create the MCP transport (stateful — session ID per initialization).
-  const mcpTransport = new StreamableHTTPServerTransport({
-    sessionIdGenerator: () => randomUUID(),
-  });
+  // The credential is checked once, before listening (v1 checked it in connect()).
+  if (opts.validateOnStart !== false) await validateCredentialsOf(mcpServer);
 
-  // Wire the MCP server to this transport.
-  await mcpServer.connect(mcpTransport);
+  // One handler for the process; each request's server is built by the factory and closed with the request.
+  // Every server still open, for close(); and, per request, the servers that request built, so a request closes only
+  // its own (concurrent requests each have their own scope).
+  const requestServers = new Set<VectrosMCPServer>();
+  const requestScope = new AsyncLocalStorage<{ servers: Set<VectrosMCPServer>; error?: Error }>();
+  const handler = createMcpHandler(
+    () => {
+      const s = opts.createServer();
+      requestServers.add(s);
+      requestScope.getStore()?.servers.add(s);
+      return protocolServerOf(s);
+    },
+    {
+      legacy: 'stateless',
+      // Kept with the request it belongs to and logged once its status is known (4xx debug, otherwise warn).
+      onerror: (err) => {
+        const scope = requestScope.getStore();
+        if (scope) scope.error ??= err;
+        else log.warn({ err: String(err) }, 'MCP handler error');
+      },
+    },
+  );
 
   const httpServer: HttpServer = createServer(async (req: IncomingMessage, res: ServerResponse) => {
     // Health check — unauthenticated, separate from /mcp. Exempt from the
@@ -225,13 +252,26 @@ export async function startHttpTransport(opts: HttpTransportOptions): Promise<Ht
 
     // Route /mcp to the SDK transport. Other paths → 404.
     if (req.url === '/mcp' || req.url?.startsWith('/mcp?') || req.url?.startsWith('/mcp/')) {
+      const own: { servers: Set<VectrosMCPServer>; error?: Error } = { servers: new Set() };
+      let status = 0;
       try {
-        await mcpTransport.handleRequest(req, res);
+        // A fixed origin: only the path and the body are read, and the Host header has been checked above. (Building it
+        // from the bind host would fail for an IPv6 literal such as ::1.)
+        const response = await requestScope.run(own, () => handler.fetch(toWebRequest(req, REQUEST_ORIGIN, false, res)));
+        status = response.status;
+        await writeWebResponse(res, response);
+        drainRequest(req);
       } catch (err) {
         log.error({ err: String(err), url: req.url }, 'HTTP request handler failed');
         if (!res.headersSent) {
           res.writeHead(500, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ error: 'internal_error' }));
+        }
+      } finally {
+        if (own.error) log[handlerErrorLevel(status)]({ err: String(own.error), status }, 'MCP handler error');
+        // A server the transport's close() already closed is not closed again.
+        for (const s of own.servers) {
+          if (requestServers.delete(s)) void s.close().catch(() => undefined);
         }
       }
       return;
@@ -277,9 +317,14 @@ export async function startHttpTransport(opts: HttpTransportOptions): Promise<Ht
 
   return {
     address: { host, port: resolvedPort },
-    close: () =>
-      new Promise<void>((resolve, reject) => {
+    close: async () => {
+      await handler.close().catch(() => undefined);
+      const open = [...requestServers];
+      requestServers.clear();
+      for (const s of open) await s.close().catch(() => undefined);
+      await new Promise<void>((resolve, reject) => {
         httpServer.close((err) => (err ? reject(err) : resolve()));
-      }),
+      });
+    },
   };
 }

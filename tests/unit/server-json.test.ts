@@ -22,6 +22,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
 import { TOOL_NAMES } from '../../src/tools/index.js';
+import { releaseVersion } from './_release-version.js';
 
 const read = (rel: string): Record<string, unknown> =>
   JSON.parse(readFileSync(new URL(rel, import.meta.url), 'utf8'));
@@ -51,9 +52,19 @@ test('description is present and within the registry 1–100 char limit', () => 
 test('versions are aligned across package.json, server.json, and the .mcpb manifest', () => {
   // All release artifacts are hand-synced; a drift here makes the release-CI
   // `paths:` triggers misfire (a stale registry version / wrong .mcpb). Pin them.
-  assert.equal(server.version, pkg.version);
-  assert.equal(pkgs.version, pkg.version);
-  assert.equal(manifest.version, pkg.version);
+  const version = releaseVersion(pkg.version as string);
+  assert.equal(server.version, version);
+  assert.equal(pkgs.version, version);
+  assert.equal(manifest.version, version);
+});
+
+test('releaseVersion drops only a prerelease suffix', () => {
+  for (const build of ['1.2.3-staging.2d7dfd7b', '1.2.3-rc.1', '1.2.3-rc1', '1.2.3-next']) {
+    assert.equal(releaseVersion(build), '1.2.3');
+  }
+  for (const other of ['1.2.3', '1.2.4', '1.2', '1.2.3-', 'v1.2.3-rc.1']) {
+    assert.equal(releaseVersion(other), other);
+  }
 });
 
 test('npm package coordinates point at the published package', () => {

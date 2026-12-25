@@ -1,13 +1,10 @@
 /**
  * Pagination helpers for the `{ data, nextCursor }` page envelope.
  *
- * As of SDK 0.23 (surface-freeze), the
- * list/lookup API methods — `schemas.listSchemas`,
+ * The list/lookup API methods — `schemas.listSchemas`,
  * `records.listRecords`, `records.lookupRecords` — return this paged envelope
- * rather than a bare array. The MCP tools serialize their result straight into
- * the agent's context window, so we unwrap the envelope here to keep the
- * agent-facing output a flat array (the v0.1/v0.2 contract) and absorb the
- * shape change in exactly one, unit-tested place.
+ * rather than a bare array. The helpers that read it live here, in exactly one
+ * unit-tested place.
  *
  * These are pure helpers (no SDK/IO coupling — the caller injects the
  * page-fetcher), so they're the unit-test target rather than the tool
@@ -36,9 +33,7 @@ export function pageItems<T>(page: Page<T>): T[] {
 // MAX_PAGES is the one that actually matters for that pathology: an empty
 // page with a live cursor never grows `all.length`, so only the page bound
 // can trip. It must be low enough that the error is still reachable before
-// an MCP client's own request timeout — 10,000 sequential round-trips (the
-// original bound here) never gets there in practice, which made the "stops
-// with a clear error" guarantee true only in the limit. 100 pages is still
+// an MCP client's own request timeout. 100 pages is still
 // two orders of magnitude past any real schema catalog (page size 20-100 →
 // up to 10,000 schemas) while actually surfacing the error to a live caller.
 const MAX_PAGES = 100;

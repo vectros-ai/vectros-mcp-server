@@ -8,7 +8,7 @@
 [![Claude Desktop Extension](https://img.shields.io/badge/Claude_Desktop-Add_Extension-D97757)](https://github.com/vectros-ai/vectros-mcp-server/releases/latest/download/vectros.mcpb)
 
 > One-click badges install the **server entry** in your client. You still supply
-> a key — run `npx -y @vectros-ai/cli bootstrap` (recommended) or paste your
+> a key — run `npx -y @vectros-ai/cli bootstrap --tenant live` (recommended) or paste your
 > `ssk_...`. See [Connect from your client](#connect-from-your-client) and the
 > [limits](#limits).
 
@@ -28,10 +28,9 @@ npx -y @vectros-ai/mcp-server
 Your agent can search your indexed corpus, query structured records,
 ingest documents, ask questions grounded against documents, and run the
 agents you have stored. The server itself makes no call to the web; a stored
-agent you run can fetch a page (`web_fetch`) when its definition lists that
-tool and your tenant's owner has switched it on. A run of an agent that lists
-`web_search` is refused while web search is off on the platform, as it is by
-default.
+agent you run can search the web when its definition lists `web_search`, and
+fetch a page when it lists `web_fetch` and your tenant's owner has switched
+that on.
 
 ## Quick start — one command
 
@@ -42,7 +41,7 @@ model, and safe-merges the `vectros` server into your MCP client config —
 no root key, and no hand-editing JSON:
 
 ```bash
-npx -y @vectros-ai/cli bootstrap
+npx -y @vectros-ai/cli bootstrap --tenant live
 ```
 
 You pick what to set up (a blank read-only credential, or a **blueprint**
@@ -68,7 +67,7 @@ yourself from the by-email picker, choose a role — no raw id needed) or from t
 CLI with `--principal me` (resolves to your own user):
 
 ```bash
-vectros access grant --principal me --context <context-id> --role <role>
+vectros access grant --principal me --context <context-id> --tenant live --role <role>
 ```
 
 Blueprints that ship a human role (e.g. `agentic-sdlc`'s `editor`) let you use
@@ -78,7 +77,7 @@ For scripted / agent use, set the sign-in token in the environment and skip
 the prompts:
 
 ```bash
-VECTROS_BOOTSTRAP_TOKEN=… npx -y @vectros-ai/cli bootstrap \
+VECTROS_BOOTSTRAP_TOKEN=… npx -y @vectros-ai/cli bootstrap --tenant live \
   --blueprint task-management --yes
 ```
 
@@ -96,7 +95,7 @@ Prefer to wire it up by hand? See **Configure manually** below.
 | **Smithery** | `npx -y @smithery/cli install @vectros-ai/mcp-server` | — |
 | **Codex** | — | TOML snippet (below) |
 
-The fastest path on **every** client is `npx -y @vectros-ai/cli bootstrap` — it
+The fastest path on **every** client is `npx -y @vectros-ai/cli bootstrap --tenant live` — it
 mints a scoped key and writes the config for you. The one-click buttons install
 the server entry; you then supply the key (bootstrap, or paste your `ssk_...`).
 
@@ -118,9 +117,8 @@ What this server deliberately does *not* do:
   provisioning.
 - **Web access comes through your agents.** The server itself makes no call to the web:
   Vectros is the memory, not the browser. `agent_run` on a stored agent whose definition
-  lists `web_fetch` can fetch a page once your tenant's owner switches it on. Web search is
-  off on the platform by default, and a run of an agent that lists `web_search` is then
-  refused.
+  lists `web_search` can search the web, and one that lists `web_fetch` can fetch a page
+  once your tenant's owner switches it on.
 - **Agent document upload is text-inline.** An agent ingests document text
   inline; on the stdio transport a jailed local-file upload is supported, but
   bulk file upload from the agent surface isn't the path.
@@ -174,6 +172,29 @@ intact, and prefer the keyring form above whenever you can.
 
 Restart Claude Desktop. The agent now sees the Vectros tools and
 two resources as callable surfaces.
+
+### Let the agent upload local files
+
+Claude Desktop can start the server in `/` or in your home directory. The server does not upload from a folder that wide unless
+you choose it, so name the folder in the server's entry in `claude_desktop_config.json`, then restart Claude Desktop:
+
+```json
+{
+  "mcpServers": {
+    "vectros": {
+      "command": "npx",
+      "args": ["-y", "@vectros-ai/mcp-server"],
+      "env": {
+        "VECTROS_MCP_INGEST_ROOT": "/Users/you/Documents/for-vectros"
+      }
+    }
+  }
+}
+```
+
+On Windows, write the path with forward slashes: `C:/Users/you/Documents/for-vectros`. If the entry already has an `env` block,
+as the one that `vectros bootstrap` writes does, add the line to it. With the Desktop Extension, choose the folder in the
+extension's settings instead. Credential files (such as `.env`, `.mcp.json` and `*.pem`) are refused in any folder.
 
 ## Configure manually (Claude Code)
 
@@ -232,14 +253,14 @@ resolves to its main repo's `.mcp.json` — add and open from the same project.
 > pin an explicit version (`npx -y @vectros-ai/mcp-server@<version>`) known to
 > work.
 
-## Tools (26 tools)
+## Tools (27 tools)
 
 **Search & RAG**
 
 | Tool | What it does |
 |---|---|
-| `hybrid_search` | Hybrid BM25 + dense search across the tenant's indexed content (records + documents). Narrow by ownership (`scope` for one dimension, `scopeFilters` for several at once: one client within one org, or one namespace repeated to mean any of its values, up to 50 entries (API 0.52.0 or later)), folder, type, metadata filters (including a geo field's `$near`), a created date window, and keyword precision (`textMode`, and `stopwords` to keep common English words in an `OR` or `AND` query) / relevance floors. Order by a field instead of relevance with `sortBy` (a filterable, non-sensitive `number` or `date` field of `typeName`, or `distance` with a `$near` filter) and `order` (`asc` or `desc`); with `sortBy`, `query` may be left out, and with a query an ordered search runs in `TEXT` mode. A `$near` filter takes `lat`/`lon` or an `address`. An address needs `typeName` and the account's current Geocoding waiver (`400` `GEOCODING_WAIVER_V2_REQUIRED` otherwise), and looking up an address not looked up recently costs 1 credit, found or not. With a narrowing filter, `query` may also be left out. Returns the indexed projection of each hit. |
-| `rag_ask` | Ask a question grounded against the indexed corpus. Scope retrieval through `search` (ownership — `search.scope` or multi-dimension `search.scopeFilters` — / folder / type / metadata filters / date window; `search.stopwords` for `TEXT` mode retrieval) and steer generation (`instructions`, and `temperature` for the models that accept one). Streaming generation aggregated; progress notifications keep the call alive for the generation window. Optional `providerAlias` routes one call through your own model provider (see below). |
+| `hybrid_search` | Hybrid BM25 + dense search across the tenant's indexed content (records + documents). Narrow by ownership (`scope` for one dimension, `scopeFilters` for several at once: one client within one org, or one namespace repeated to mean any of its values, up to 50 entries), folder, type, metadata filters (including a geo field's `$near`), a created date window, and keyword precision (`textMode`, `stopwords` to keep common English words in an `OR` or `AND` query, and `stemming` to also match other forms of a word, on by default in `TEXT` and off in `HYBRID`) / relevance floors. Order by a field instead of relevance with `sortBy` (a filterable, non-sensitive `number` or `date` field of `typeName`, or `distance` with a `$near` filter) and `order` (`asc` or `desc`); with `sortBy`, `query` may be left out, and with a query an ordered search runs in `TEXT` mode. A `$near` filter takes `lat`/`lon` or an `address`. An address needs `typeName` and the account's current Geocoding waiver (`400` `GEOCODING_WAIVER_V2_REQUIRED` otherwise), and looking up an address not looked up recently costs 1 credit, found or not. With a narrowing filter, `query` may also be left out. Returns the indexed projection of each hit. |
+| `rag_ask` | Ask a question grounded against the indexed corpus. Scope retrieval through `search` (ownership — `search.scope` or multi-dimension `search.scopeFilters` — / folder / type / metadata filters / date window; `search.stopwords` for `TEXT` mode retrieval; `search.stemming` to also match other forms of a word) and steer generation (`instructions`, and `temperature` for the models that accept one). Streaming generation aggregated; progress notifications keep the call alive for the generation window. Optional `providerAlias` routes one call through your own model provider (see below). |
 | `document_ask` | Ask a question grounded against a single document. Same aggregation + progress-notification shape as `rag_ask`, including the optional `providerAlias`. |
 
 **Records** (structured, schema-validated data)
@@ -248,6 +269,7 @@ resolves to its main repo's `.mcp.json` — add and open from the same project.
 |---|---|
 | `list_schemas` | List the record-schema catalog the credential can see (filter by `surface` or resolve one by `recordType`). Makes `record_query` / `record_create` discoverable. |
 | `record_query` | Query records by lookup field — equality (`value`), range, or prefix, with `asc`/`desc` ordering and an optional `sortFrom`/`sortTo` window — or list mode, choosing one of `type`, `folderId` (every record in a folder, any type — combine with `type` to narrow), or `recent` (the account-wide recently-updated feed across all types), then optionally filtering the first two by ownership. Also supports composite equality across 2-3 fields (`values`), but only against a lookup the *schema* declares over those fields together (see `list_schemas`) — not any two fields you pick. |
+| `record_aggregate` | Count the records of a type on the server, optionally narrowed by a lookup match or by owner, with `sum`, `min`, `max`, `avg` of a field and a count grouped by a field. Exact, or a lower bound with `complete: false` and a `nextCursor` to continue from; never an estimate. To combine continued calls, add counts, and add `sum` as decimals (a decimal string); group counts add up exactly only while every call returned `groups.complete: true`, since each call lists at most 100 values. Fields must be kept inline by the schema and not be sensitive. Each call is billed as one read for each started 1,000 records it examines or each started 1 MB of data it processes, whichever is larger, and at least one. With an owner filter (`userId` or `scope`), the records examined include the owner's records of other types. |
 | `record_get` | Fetch one record by id, including its full payload (large payloads truncated to protect the agent context window). |
 | `record_batch_get` | Fetch several records by id (1-100) in one call, each with its full payload. Returns `missingIds` for any requested id you can't access, since the API silently omits them. |
 | `record_create` | Create a record of a given type; idempotent by `externalId`; optional per-record `indexMode`. |
@@ -259,7 +281,7 @@ resolves to its main repo's `.mcp.json` — add and open from the same project.
 
 | Tool | What it does |
 |---|---|
-| `document_ingest` | Create a document — inline text body OR local file upload (file mode is stdio-transport only). Idempotent by `externalId`; optional `schemaId` + `payload` for a typed, lookup-queryable document. An `externalId` with no `schemaId` is refused by platform 0.46.0 and later unless you also pass `confirmUntyped: true`. |
+| `document_ingest` | Create a document — inline text body OR local file upload (file mode is stdio-transport only). Idempotent by `externalId`; optional `schemaId` + `payload` for a typed, lookup-queryable document. An `externalId` with no `schemaId` is refused unless you also pass `confirmUntyped: true`. |
 | `document_query` | Query documents by lookup field (equality / range / prefix, with `asc`/`desc` ordering) or list mode (filter by `type`, folder and ownership). The `type` list filter applies page by page: a page can be short or empty while `nextCursor` is set, so keep paging before concluding there are none, or use `hybrid_search` with `typeName` for a large collection. Lookup arguments without `field`, and an empty `type`, are refused. |
 | `document_get` | Fetch a document by id (metadata incl. lifecycle `status` + processing `indexStatus`; optional text truncated at ~8K tokens; optional presigned `downloadUrl` for file-backed documents — always forces a download, never inline rendering, regardless of file type). |
 | `document_update` | Patch a document's metadata / typed payload (deep-merged); archive/restore via `status` (`ARCHIVED` soft-retracts from search, `ACTIVE` restores); optimistic concurrency via `expectedVersion`. |
@@ -278,7 +300,7 @@ resolves to its main repo's `.mcp.json` — add and open from the same project.
 
 | Tool | What it does |
 |---|---|
-| `current_identity` | Describe the credential: tenantId, environment, principalType, principalKeyId, principalLabel, and (for scoped credentials) allowedActions + dataScope. Does **not** include `granted_capabilities` (`member-lifecycle` / `forensic-read` / `context-directory-read` / `delegate-mint`, as of API 0.40.0, joined by `delegate-principal-stamp` in 0.42.0, `trigger-control-plane-grant` in 0.44.0, and `public-publish` and `script-egress-declare` in 0.50.0, and `write-policy-declare` in 0.51.0) — a separate reach dimension a scope clause can carry that `/v1/ping` doesn't report, so allowedActions + dataScope may understate a credential's true reach. Also reports this server's own version and the bundled SDK version (`mcpServerVersion`, `sdkVersion`). |
+| `current_identity` | Describe the credential: tenantId, environment, principalType, principalKeyId, principalLabel, allowedActions (`scoped_key` only), dataScope (`scoped_key` only, when the key is bound to an owner), tokenExpiresAt (tokens only) and apiVersion. Does **not** include `granted_capabilities` (`member-lifecycle` / `forensic-read` / `context-directory-read` / `delegate-mint` / `delegate-principal-stamp` / `trigger-control-plane-grant` / `public-publish` / `script-egress-declare` / `write-policy-declare` / `mcp-connect`) — a separate reach dimension a scope clause can carry that `/v1/ping` doesn't report, so allowedActions + dataScope may understate a credential's true reach. Also reports this server's own version and the bundled SDK version (`mcpServerVersion`, `sdkVersion`). |
 | `lookup_principal` | Resolve a user, or an identity entity in a namespace (a namespace registered in the app context, `org` and `client` included), by your own `externalId` (→ its Vectros UUID, for the ownership filters) or by a schema lookup field. Pass `contextId` to target a specific app context for a context-owned namespace. Read-only. |
 | `version_history` | Read the audit/version trail (CREATE/UPDATE/DELETE, with actor + diff) for one record or document. Read-only. |
 
@@ -287,7 +309,7 @@ resolves to its main repo's `.mcp.json` — add and open from the same project.
 | Tool | What it does |
 |---|---|
 | `agent_list` | List the stored agents (running one needs `runs:c`), as each one's `id`, `name`, `description`, `latestVersion` and `status` (paginated via `nextCursor`; retired and purged agents only with `includeRetired`), in your credential's own app context, the one `agent_run` runs in. Needs `runs:c` or `agents:r`; a `runs:c` grant that names agents (`runs:c:<agent>`) lists only those. Read-only. |
-| `agent_run` | Run a stored agent on one `input` and return its answer: `{ runId, agentId, agentVersion, status, terminal, reason, errorCode, text, toolCalls, charged }`; `charged` carries the run's charge and refund in milli-cents (1 cent = 1000). `maxInferenceCents` caps the run's model cost (it can only lower the agent's own budget) and `readOnly` refuses every tool call that would change data. The run's tool calls act as you, with your permissions, and only through the tools the agent lists. Progress notifications keep the call alive while the run works (for a client that resets its timeout on progress); cancelling the call cancels the run once it is named. The server itself makes no call to the web; a stored agent can fetch a page when its definition lists `web_fetch` and your tenant's owner has switched it on (a run of an agent that lists `web_search` is refused while web search is off on the platform, as it is by default). Billed, and flagged destructive so your MCP client asks before it runs. Needs `runs:c`. |
+| `agent_run` | Run a stored agent on one `input` and return its answer: `{ runId, agentId, agentVersion, status, terminal, reason, errorCode, text, toolCalls, charged }`; `charged` carries the run's charge and refund in milli-cents (1 cent = 1000). `maxInferenceCents` caps the run's model cost (it can only lower the agent's own budget) and `readOnly` refuses every tool call that would change data. The run's tool calls act as you, with your permissions, and only through the tools the agent lists. Progress notifications keep the call alive while the run works (for a client that resets its timeout on progress); cancelling the call cancels the run once it is named. The server itself makes no call to the web; a stored agent can search the web when its definition lists `web_search`, and fetch a page when it lists `web_fetch` and your tenant's owner has switched that on. Billed, and flagged destructive so your MCP client asks before it runs. Needs `runs:c`. |
 | `run_get` | Read one run by id: `status`, `terminal`, `reason`, `errorCode`, its tool calls (never their arguments or results) and `usage`. Use it when `agent_run` returns `terminal: false`. Needs `runs:r`, which `runs:c` does not include. Read-only. |
 
 **Running agents.** The three agent tools are registered by default, like every other tool, so **after upgrading,
@@ -319,8 +341,8 @@ agents and runs but never start one:
 VECTROS_MCP_TOOLS=hybrid_search,rag_ask,record_query,record_get,document_query,document_get,agent_list,run_get
 ```
 
-**Retries.** Every `agent_run` call sends an `Idempotency-Key`, so the SDK's own retries of a refused start never
-begin a second run. Calling `agent_run` again without a key starts a new, billed run: to make your retry of a whole
+**Retries.** Every `agent_run` call sends an `Idempotency-Key`, and the server sends the start only once: it does not
+repeat a refused start by itself. Calling `agent_run` again without a key starts a new, billed run: to make your retry of a whole
 call safe, pass the same `idempotencyKey` with the same arguments, and the call names the run that key already
 started instead of starting another (its answer text is not returned again, and `run_get` cannot read it back; the
 same key with different arguments is refused with `422`). A start that fails without a clear refusal (a dropped
@@ -333,7 +355,7 @@ client supplies a `progressToken` with the call, and they keep a long call alive
 request timeout on progress; a client with a fixed timeout ends the call (and so the run) when it expires. A result with `terminal: false` arrived before the run ended: read the run with `run_get` until
 `terminal` is true. `run_get` returns the run as the API reports it and never returns the answer text.
 
-All 26 tools wrap published Vectros HTTP API endpoints. JSON
+All 27 tools wrap published Vectros HTTP API endpoints. JSON
 responses are what the agent sees as tool output. Per-call cost
 surfaces in the `usage` field of `rag_ask` and `document_ask` results: the token counts,
 `platformCreditsCharged`, and the model cost as `inferenceBalanceCentsChargedMilli`, in
@@ -346,11 +368,12 @@ you pass `expectedVersion`. Nothing is written and the other change is kept: re-
 `expectedVersion` still refuses an update made against a version you read earlier, even if the other change finished long
 ago. An update to an item that was deleted a moment earlier returns `404`. In `record_batch_write` with `upsert`, an item
 that meets another change at the same moment is reported in the results with `status: conflict` and
-`errorCode: VERSION_CONFLICT`; send that item again. Items written with `atomicity: all_or_nothing` are not covered.
+`error.code: VERSION_CONFLICT`; send that item again. Items written with `atomicity: all_or_nothing` are not covered.
 
 **Items of a deleted schema.** An item whose schema no longer exists is not served: reading it (`record_get`,
 `document_get`) returns an error, updating it, reading its `version_history`, and reading a document's text, download or
-answers (`document_ask`) are refused, and `record_query`, `document_query` and `record_batch_get` leave it out. Delete the
+answers (`document_ask`) are refused, and `record_query`, `record_aggregate`, `document_query` and `record_batch_get` leave it
+out. Delete the
 item.
 
 ### Routing a call through your own model provider
@@ -403,7 +426,7 @@ radius is whatever the profile allows, not the whole tenant. The
 server emits a `warn` log line on startup when you pass a wildcard
 `sk_*` for exactly this reason.
 
-**The easiest way to get one is `npx -y @vectros-ai/cli bootstrap` (above)**
+**The easiest way to get one is `npx -y @vectros-ai/cli bootstrap --tenant live` (above)**
 — it mints a least-privilege `ssk_*` and an AccessProfile for you, no root
 key required. To do it by hand instead: mint a scoped key from the developer
 portal under **Keys → Create scoped key**, bind it to a read-only AccessProfile
@@ -414,19 +437,13 @@ See the Vectros developer documentation on scoped tokens for least-privilege cre
 `vectros bootstrap` flow provisions a scoped `ssk_*` key and its AccessProfile
 in one command.
 
-> **A root `sk_*` can no longer file into another app context, as of API 0.43.0.**
+> **A root `sk_*` key writes to the `default` app context only.**
 > If you run this server on a root key and a tool call names a `folderId` /
 > `parentFolderId` — or a `schemaId` on a document — belonging to a context other
-> than `default`, it is now refused with a uniform `400 "Folder not found"` /
+> than `default`, it is refused with a `400 "Folder not found"` /
 > `"Schema not found"`. This affects `document_ingest`, `document_update`,
-> `record_create`, `record_update` and `folder_create`, and it is a change in
-> outcome: those calls used to succeed. They never did what they appeared to,
-> though — a root key's writes are always stamped `default`, so the row landed in
-> `default` while its folder or schema lived elsewhere, permanently invisible to
-> the context that owned them. Existing rows written the old way are untouched and
-> still readable, updatable and deletable. The fix is the same scoped key
-> recommended above: one bound to the target context can file into it and always
-> could.
+> `record_create`, `record_update` and `folder_create`. Use the scoped key
+> recommended above, bound to the target context.
 
 ## Credential resolution
 
@@ -466,7 +483,7 @@ running as — `vectros keyring doctor` (CLI 0.10.0+) shows the same view.
 | `VECTROS_KEYRING_ALIAS` | no | (the active entry) | Resolve this `vectros` keyring entry instead of the active one. Ignored when `VECTROS_API_KEY` is set. |
 | `VECTROS_API_BASE_URL` | no | `https://api.vectros.ai` | Override for another environment. Validated: must be `https://` (or `http://` to localhost) and an official `*.vectros.ai` host. |
 | `VECTROS_ALLOW_INSECURE_BASE_URL` | no | — | Set `1` to bypass the base-URL allow-list (e.g. a trusted local proxy). **Not recommended** — sends your key to an unvalidated host; logs a warning. |
-| `VECTROS_MCP_INGEST_ROOT` | no | process cwd | Directory `document_ingest`'s `filePath` mode is jailed to. Paths escaping it (traversal/absolute/symlink) or matching a sensitive pattern are rejected. |
+| `VECTROS_MCP_INGEST_ROOT` | no | process cwd, unless it is a file system root or is or contains your home directory | Directory `document_ingest`'s `filePath` mode is jailed to. Without it, a server started in a folder that wide refuses `filePath` ([how to set it](#let-the-agent-upload-local-files)). Paths escaping it (traversal/absolute/symlink) and credential files are rejected. |
 | `VECTROS_MCP_TOOLS` | no | (all tools) | Allow-list of tool names, comma-separated (e.g. `hybrid_search,rag_ask`): only these are registered. |
 | `VECTROS_MCP_DEBUG` | no | — | Set `1` for verbose stderr logs. |
 | `VECTROS_MCP_SKIP_PING_VALIDATION` | no | — | Set `1` to disable the startup `/v1/ping` check. |
@@ -509,6 +526,11 @@ port can call Vectros with your credentials.
 Health probe lives at `GET /healthz` (always unauthenticated, k8s
 readiness-friendly).
 
+`/mcp` is stateless: it answers `POST` only (any other method gets `405`)
+and issues no session. Clients of both MCP protocol eras use the same URL: a
+2026-07-28 client connects directly, and a 2025-era client through
+`initialize`.
+
 The server uses one upstream credential per process (the key resolved at
 startup); the incoming Authorization header is not used to choose another.
 Deploy one server per credential boundary you want.
@@ -533,8 +555,8 @@ await server.connect(createStdioTransport());
 ### Serving the tools from your own host, per request
 
 A host that authenticates its own callers (a gateway, a hosted connector) can answer each MCP request with a fresh
-server under the Vectros credential it chose for that caller. `handleHostedMcpRequest` builds the server and a
-stateless Streamable HTTP transport for the request, and closes both when the response ends:
+server under the Vectros credential it chose for that caller. `handleHostedMcpRequest` builds a server for the
+request, answers it statelessly in either MCP protocol era, and closes the server when the response ends:
 
 ```ts
 import { createServer, type IncomingMessage } from 'node:http';
@@ -571,7 +593,12 @@ The options (`createRequestServer` takes the same ones, less `parsedBody`, and r
 | `apiBaseUrl` | The Vectros API. Default `https://api.vectros.ai`; only a Vectros host over HTTPS is accepted. |
 | `allowLoopbackBaseUrl` | Also accept a loopback `apiBaseUrl` (`localhost`, `127.0.0.1`, `::1`), for local development. Default `false`. |
 | `logger` | A pino-compatible logger. Default: a shared logger at level `info` writing to stderr. |
+| `identity` | The connector this server answers for: `{ connectorName, contextName }`. The connector's name becomes the server's title, the instructions name both and say whether the offered tools only read or also write, and every tool description ends with both. Invisible and control characters are removed and the names are cut to `MAX_CONNECTOR_NAME` (64) and `MAX_CONTEXT_NAME` (100) characters; a name with no visible character is refused. |
+| `toolNameHeader` | An `X-` header name of at most 64 characters, such as `X-Vectros-Mcp-Tool`. Every Vectros API call a tool makes carries it, set to the tool's name; other calls carry none. |
 | `parsedBody` | The request body, if your host already read it. A body parser that consumed the stream must pass it here, or the request waits for a body that never comes. |
+
+To serve only the tools that never write, pass `tools: readOnlyToolNames()`. The package also exports
+`toolAnnotations()` (every tool's MCP annotations, by name) and the `ConnectorIdentity` type.
 
 A server built this way reads nothing from the process environment and keeps nothing between requests:
 
@@ -642,7 +669,7 @@ line is drawn on purpose and can be redrawn with a reason.
   full answer aggregated before the tool returns. Progress
   notifications cover the latency.
 
-The server is pre-1.0; the [CHANGELOG](./CHANGELOG.md) lists what changed in each release.
+The [CHANGELOG](./CHANGELOG.md) lists what changed in each release.
 
 ## Rate limits
 

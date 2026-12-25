@@ -29,6 +29,7 @@ import { providerAliasInput } from '../../src/tools/provider-alias.js';
 import recordCreate from '../../src/tools/record_create.js';
 import recordGet from '../../src/tools/record_get.js';
 import recordBatchGet from '../../src/tools/record_batch_get.js';
+import recordAggregate, { buildAggregateRequest } from '../../src/tools/record_aggregate.js';
 import recordBatchWrite from '../../src/tools/record_batch_write.js';
 import recordUpdate from '../../src/tools/record_update.js';
 import recordDelete from '../../src/tools/record_delete.js';
@@ -69,6 +70,7 @@ const tools = {
   record_create: recordCreate({ client: fakeClient, log }),
   record_get: recordGet({ client: fakeClient, log }),
   record_batch_get: recordBatchGet({ client: fakeClient, log }),
+  record_aggregate: recordAggregate({ client: fakeClient, log }),
   record_batch_write: recordBatchWrite({ client: fakeClient, log }),
   record_update: recordUpdate({ client: fakeClient, log }),
   record_delete: recordDelete({ client: fakeClient, log }),
@@ -120,6 +122,25 @@ test('rag_ask: search.stopwords takes en or none, exactly as the RAG search bloc
   for (const bad of ['EN', 'None', 'fr', '']) {
     assert.ok(!validate('rag_ask', { query: 'q', search: { stopwords: bad } }).success, `stopwords '${bad}' is refused`);
   }
+});
+
+test('hybrid_search and rag_ask: stemming is a boolean, as on POST /v1/search and the RAG search block', () => {
+  for (const v of [true, false]) {
+    assert.ok(validate('hybrid_search', { query: 'q', stemming: v }).success);
+    assert.ok(validate('rag_ask', { query: 'q', search: { stemming: v } }).success);
+  }
+  for (const bad of ['true', 'false', 1, 0, 'en', null]) {
+    assert.ok(!validate('hybrid_search', { query: 'q', stemming: bad }).success, `stemming ${JSON.stringify(bad)} is refused`);
+    assert.ok(!validate('rag_ask', { query: 'q', search: { stemming: bad } }).success, `search.stemming ${JSON.stringify(bad)} is refused`);
+  }
+  const json = zodShapeToJsonSchema(tools.hybrid_search.inputSchema) as { properties: Record<string, { type?: string }>; required?: string[] };
+  assert.equal(json.properties.stemming.type, 'boolean', 'the published input schema names it');
+  assert.ok(!(json.required ?? []).includes('stemming'), 'optional');
+  const rag = zodShapeToJsonSchema(tools.rag_ask.inputSchema) as {
+    properties: Record<string, { properties?: Record<string, { type?: string }>; required?: string[] }>;
+  };
+  assert.equal(rag.properties.search.properties?.stemming?.type, 'boolean', 'rag_ask publishes search.stemming');
+  assert.ok(!(rag.properties.search.required ?? []).includes('stemming'), 'optional in search');
 });
 
 test('hybrid_search: stopwords takes en or none, exactly as POST /v1/search does', () => {
@@ -363,6 +384,13 @@ test('current_identity names trigger-control-plane-grant among the capabilities 
 test('current_identity names write-policy-declare among the capabilities it does not report', () => {
   assert.match(String(tools.current_identity.description), /write-policy-declare/);
 });
+test('current_identity and the identity resource name mcp-connect among the capabilities they do not report', async () => {
+  assert.match(String(tools.current_identity.description), /write-policy-declare \/ mcp-connect\)/);
+  const { default: identityResource } = await import('../../src/resources/identity.js');
+  const resource = identityResource({ log: pino({ level: 'silent' }), apiKey: 'ssk_test_unused', environment: 'production' } as never);
+  assert.match(String(resource.description), /write-policy-declare \/ mcp-connect\)/);
+});
+
 
 test('list_schemas explains publicView and says there is no anonymous public-read tool', () => {
   const d = String(tools.list_schemas.description);
@@ -388,12 +416,13 @@ test('rag_ask and document_ask maxTokens say that reasoning counts against it', 
     assert.match(d, /reason before they answer/);
     assert.match(d, /when they do, the reasoning counts against this limit/);
     assert.match(d, /claude-haiku-5-5/, 'names the current default model');
+    assert.match(d, /amazon-ergo-1 can reason before they answer/, 'names every model that reasons unasked');
   }
 });
 
 test('rag_ask temperature says the models that do not accept one ignore it', () => {
   const d = String(descriptionOf(tools.rag_ask.inputSchema.temperature));
-  assert.match(d, /ignores it for claude-haiku-5-5, claude-sonnet-5, claude-sonnet-5-5 and claude-opus-5-5/);
+  assert.match(d, /ignores it for claude-haiku-5-5, claude-sonnet-5, claude-sonnet-5-5, claude-opus-5-5 and amazon-ergo-1/);
   assert.match(d, /claude-haiku-4-5/, 'names a model it still applies to');
 });
 
@@ -644,6 +673,47 @@ test('lookup_principal accepts contextId (schema-level: entity-vs-user rejection
   assert.ok(validate('lookup_principal', { kind: 'team', externalId: 'x', contextId: 'ctx_1' }).success);
 });
 
+// record_aggregate ----------------------------------------------------------
+test('record_aggregate accepts a bare type, every lookup mode, owner filters, metrics and a continuation', () => {
+  assert.ok(validateStrict('record_aggregate', { type: 'invoice' }).success);
+  assert.ok(validateStrict('record_aggregate', { type: 'invoice', field: 'status,area', values: ['open', 'billing'] }).success);
+  assert.ok(validateStrict('record_aggregate', { type: 'invoice', field: 'score', from: '1', to: '9' }).success);
+  assert.ok(validateStrict('record_aggregate', { type: 'invoice', field: 'name', prefix: 'inv-' }).success);
+  assert.ok(
+    validateStrict('record_aggregate', {
+      type: 'invoice', field: 'status', value: 'open', sortFrom: '0', sortTo: '9', userId: 'u', scope: 'group:a',
+      metrics: [{ op: 'count' }, { op: 'avg', field: 'amount' }], groupBy: 'region', maxExamined: 10_000, startFrom: 'v1.c',
+    }).success,
+  );
+});
+
+test('record_aggregate rejects a missing type, values of length 0 or 4, and more than 20 metrics', () => {
+  assert.ok(!validate('record_aggregate', {}).success);
+  assert.ok(!validate('record_aggregate', { type: 't', field: 'a,b,c', values: [] }).success, 'values of length 0');
+  assert.ok(!validate('record_aggregate', { type: 't', field: 'a,b,c', values: ['1', '2', '3', '4'] }).success, 'values of length 4');
+  assert.ok(validate('record_aggregate', { type: 't', metrics: Array.from({ length: 20 }, () => ({ op: 'count' })) }).success);
+  assert.ok(!validate('record_aggregate', { type: 't', metrics: Array.from({ length: 21 }, () => ({ op: 'count' })) }).success);
+  assert.match(String(descriptionOf(tools.record_aggregate.inputSchema.metrics)), /at most 20/, 'the limit is stated');
+});
+
+test('record_aggregate request: blank and whitespace-only strings are dropped, except an owner filter, as is an empty metrics list', () => {
+  assert.deepEqual(
+    buildAggregateRequest({ type: 't', field: '  ', value: '', groupBy: '\t', startFrom: '', metrics: [] }),
+    { type: 't' },
+  );
+  assert.deepEqual(buildAggregateRequest({ type: 't', userId: ' ', scope: '' }), { type: 't', owner: { userId: ' ', scope: '' } });
+});
+
+test('record_aggregate request: a count metric with no field is passed through', () => {
+  assert.deepEqual(buildAggregateRequest({ type: 't', metrics: [{ op: 'count' }] }), { type: 't', metrics: [{ op: 'count' }] });
+});
+
+test('record_aggregate request: startFrom continues a lookup match', () => {
+  assert.deepEqual(buildAggregateRequest({ type: 't', field: 'status', value: 'open', startFrom: 'v1.next' }), {
+    type: 't', match: { field: 'status', value: 'open' }, startFrom: 'v1.next',
+  });
+});
+
 // version_history ---------------------------------------------------------
 test('version_history accepts record + document resourceType', () => {
   assert.ok(validate('version_history', { resourceType: 'record', id: 'r1' }).success);
@@ -753,6 +823,10 @@ test('record_batch_write description names the two 0.43.0-new per-item statuses'
   // does not know them treats both as a payload problem.
   assert.match(tools.record_batch_write.description, /forbidden/);
   assert.match(tools.record_batch_write.description, /not_committed/);
+});
+
+test('record_batch_write description says a not_attempted item can be sent again', () => {
+  assert.match(tools.record_batch_write.description, /not_attempted \([^)]*send these items again/);
 });
 
 test('folder_delete description states the emptiness precondition, including records', () => {

@@ -1,5 +1,5 @@
 /**
- * Tool registry — the v0.1 catalog. Each tool is a factory that the
+ * Tool registry. Each tool is a factory that the
  * server instantiates with the SDK client + logger.
  *
  * Order here is the order tools appear in `tools/list` responses to
@@ -9,6 +9,7 @@
 import type { ToolFactory } from './types.js';
 import hybridSearch from './hybrid_search.js';
 import recordQuery from './record_query.js';
+import recordAggregate from './record_aggregate.js';
 import recordGet from './record_get.js';
 import recordBatchGet from './record_batch_get.js';
 import recordCreate from './record_create.js';
@@ -37,6 +38,7 @@ import runGet from './run_get.js';
 export const ALL_TOOL_FACTORIES: Record<string, ToolFactory> = {
   hybrid_search: hybridSearch,
   record_query: recordQuery,
+  record_aggregate: recordAggregate,
   record_get: recordGet,
   record_batch_get: recordBatchGet,
   record_create: recordCreate,

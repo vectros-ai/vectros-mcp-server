@@ -9,17 +9,20 @@ install for [Claude Desktop](https://claude.ai/download). Instead of editing
 
 - [`manifest.json`](./manifest.json) — the extension manifest
   ([MCPB spec](https://github.com/anthropics/mcpb), `manifest_version` 0.3). It
-  declares the server, the 26 tools, and a single **sensitive** user-config
-  field for `VECTROS_API_KEY`.
+  declares the server, the 27 tools, a **sensitive** user-config field for
+  `VECTROS_API_KEY`, and an optional folder the agent may upload local files
+  from (`VECTROS_MCP_INGEST_ROOT`).
 - [`server/index.js`](./server/index.js) — a tiny launcher Claude Desktop runs.
-  It execs the published `@vectros-ai/mcp-server` over stdio via `npx`, so the
-  extension always launches the latest published server (nothing is pinned or
-  bundled). The key is passed through the environment.
+  It execs the published `@vectros-ai/mcp-server` over stdio via `npx`, at
+  exactly the version in `manifest.json`, so the extension version you install
+  is the server version that runs. A new server version reaches you as a new
+  `.mcpb`, never behind an extension you already installed. The key is passed
+  through the environment.
 
 ## A note on the key
 
 The extension does **not** provision a credential — there is no unattended
-signup. The key field's help text points at `npx -y @vectros-ai/cli bootstrap`,
+signup. The key field's help text points at `npx -y @vectros-ai/cli bootstrap --tenant live`,
 which mints a least-privilege scoped key (`ssk_...`) after a one-time
 developer-portal sign-in. The extension only injects a key you already have.
 

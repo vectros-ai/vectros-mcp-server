@@ -62,6 +62,8 @@ export interface ResolveIdentityCtx {
   log: Logger;
   apiKey?: string;
   environment?: string;
+  /** Extra headers for the ping (the running tool's name, when the host asked for it). */
+  headers?: Record<string, string>;
 }
 
 /**
@@ -79,6 +81,7 @@ export async function resolveIdentity({
   log,
   apiKey,
   environment,
+  headers,
 }: ResolveIdentityCtx): Promise<IdentityShape> {
   const derived: IdentityShape = {
     status: 'ok',
@@ -95,7 +98,7 @@ export async function resolveIdentity({
 
   const url = `${environment.replace(/\/$/, '')}/v1/ping`;
   const res = await fetch(url, {
-    headers: { Authorization: `Bearer ${apiKey}` },
+    headers: { ...headers, Authorization: `Bearer ${apiKey}` },
   });
 
   if (!res.ok) {
@@ -107,8 +110,7 @@ export async function resolveIdentity({
     throw e;
   }
 
-  // Parse body if any. Old endpoint returns empty body; extended
-  // endpoint returns identity JSON.
+  // Parse the identity JSON, tolerating an empty or non-JSON body.
   let extended: Record<string, unknown> = {};
   const rawBody = await res.text();
   if (rawBody.trim().length > 0) {

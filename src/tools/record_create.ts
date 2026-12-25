@@ -19,6 +19,7 @@ import type { Vectros } from '@vectros-ai/sdk';
 import type { ToolFactory, ToolResult } from './types.js';
 import { toolError } from './errors.js';
 import { MAX_OWNERSHIP_SCOPES } from './limits.js';
+import { createOptions } from './create-once.js';
 
 const inputSchema = {
   type: z
@@ -48,9 +49,17 @@ const inputSchema = {
       'Search-index strategy for this record, set at create only (immutable after). HYBRID (BM25 + dense), ' +
         'SEMANTIC (dense only), TEXT (BM25 only), NONE (store-only — never appears in hybrid_search/rag_ask; ' +
         'still retrievable by id and structured-field lookup). Omit to inherit the type schema\'s default; if ' +
-        'the schema default is NONE and you want this record searchable, set it here — it cannot be changed later.',
+        'the schema default is NONE and you want this record searchable, set it here. A mode you set here cannot be changed ' +
+        "later; a record without one follows its type's default, also when that default changes (at the record's next " +
+        'write or in a backfill).',
     ),
-  status: z.string().optional().describe('Record lifecycle status. Defaults to ACTIVE server-side.'),
+  status: z
+    .string()
+    .optional()
+    .describe(
+      'Record lifecycle status: `ACTIVE` (the default) or `ARCHIVED`. An archived record is left out of search and recall ' +
+        'but stays stored, readable by id, by lookup and in lists.',
+    ),
   folderId: z.string().optional().describe('Group this record into a folder.'),
   userId: z.string().optional().describe('Owning user id.'),
   scopes: z
@@ -101,7 +110,7 @@ const recordCreate: ToolFactory = ({ client, log }) => ({
           userId: args.userId as string | undefined,
           scopes: args.scopes as string[] | undefined,
         },
-      });
+      }, createOptions(args.externalId as string | undefined));
       log.debug({ tool: 'record_create', type, id: created.id }, 'record_create ok');
       return { content: [{ type: 'text', text: JSON.stringify(created, null, 2) }] };
     } catch (err) {

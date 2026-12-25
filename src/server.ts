@@ -2,29 +2,26 @@
  * VectrosMCPServer — the public class. Composes:
  *   - API-key parse + warnings
  *   - Vectros SDK client construction
- *   - MCP Server with the v0.1 tool catalog registered
- *   - The `tools: [...]` opt-in filter (CodeBlock.js contract)
+ *   - MCP Server with the tool catalog registered
+ *   - The `tools: [...]` opt-in filter
  *
- * Transport (stdio for v0.1) is connected separately via
- * `server.connect(transport)`. The CLI entry wires stdio.
+ * The transport is connected separately via `server.connect(transport)`:
+ * `cli.ts` wires stdio, `cli-http.ts` wires HTTP.
  *
  * Public surface — the constructor options are {@link VectrosMCPServerOptions}.
  */
-import { Server } from '@modelcontextprotocol/sdk/server/index.js';
+// MCP SDK v2. The low-level `Server` registers handlers by METHOD NAME
+// (`'tools/list'`), and a handler receives `(request, ctx)` instead of v1's `(request, extra)`.
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { Server, type ServerContext, type Transport } from '@modelcontextprotocol/server';
 import { VectrosClient } from '@vectros-ai/sdk';
-import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
-import {
-  CallToolRequestSchema,
-  ListResourcesRequestSchema,
-  ListToolsRequestSchema,
-  ReadResourceRequestSchema,
-} from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 
 import { parseApiKey, warnOnSuboptimalKey } from './auth.js';
 import { BUILD_INFO } from './build-info.js';
 import { createLogger, type Logger } from './log.js';
 import { resolveIdentity } from './identity.js';
+import { connectorIdentityText, type ConnectorIdentity, type ConnectorIdentityText } from './connector-identity.js';
 import { validateBaseUrl } from './base-url.js';
 import { ALL_TOOL_FACTORIES, type ToolName, TOOL_NAMES } from './tools/index.js';
 import type { ToolDefinition, ToolExtra, ToolResult } from './tools/types.js';
@@ -39,23 +36,38 @@ import { zodShapeToJsonSchema } from './zod-to-json-schema.js';
 
 const DEFAULT_ENVIRONMENT = 'https://api.vectros.ai';
 
+/** The keys the tool's schema takes at `path`: the tool's own arguments for `[]`, those of a nested object below it. */
+function validKeysAt(tool: ToolDefinition, path: readonly PropertyKey[]): string[] {
+  let shape = tool.inputSchema as z.ZodRawShape;
+  let current: unknown;
+  for (const step of path) {
+    current = typeof step === 'number' ? (current as z.ZodArray).element : shape[String(step)];
+    while (current instanceof z.ZodOptional || current instanceof z.ZodDefault || current instanceof z.ZodNullable) current = current.unwrap();
+    if (current instanceof z.ZodObject) shape = current.shape;
+  }
+  return Object.keys(shape);
+}
+
 /**
  * Format a zod validation failure into an agent-actionable message. An unknown
- * top-level argument (the strict-mode `unrecognized_keys` issue) is called out by
- * name alongside the tool's valid argument list — so an agent that invents an
- * arg (e.g. a `filter` object) learns the offending key AND what it should have sent,
+ * argument (the strict-mode `unrecognized_keys` issue), at the top level or inside a nested
+ * object, is called out by name alongside the arguments valid in that place — so an agent that
+ * invents an arg (e.g. a `filter` object) learns the offending key AND what it should have sent,
  * instead of getting a wrong-but-plausible result. Other issues (missing required,
  * wrong type) fall through to zod's own message.
  */
 function formatArgError(tool: ToolDefinition, error: z.ZodError): string {
-  const unknownKeys = error.issues
-    .filter((i) => i.code === 'unrecognized_keys')
-    .flatMap((i) => (i as z.ZodIssue & { keys: string[] }).keys);
-  if (unknownKeys.length > 0) {
-    const valid = Object.keys(tool.inputSchema).join(', ');
+  const unknown = error.issues.filter((i): i is typeof i & { keys: string[] } => i.code === 'unrecognized_keys');
+  if (unknown.length > 0) {
+    // `metrics[0].fields`: the place as an agent would write it.
+    const place = (path: readonly PropertyKey[]): string =>
+      path.map((p, i) => (typeof p === 'number' ? `[${p}]` : `${i > 0 ? '.' : ''}${String(p)}`)).join('');
+    const names = unknown.flatMap((i) => i.keys.map((k) => place([...i.path, k])));
+    // Keyed without the index, so fifty wrong items list the valid keys once.
+    const valid = new Map(unknown.map((i) => [place(i.path).replace(/\[\d+\]/g, '[]') || tool.name, validKeysAt(tool, i.path).join(', ')]));
     return (
-      `Unknown argument(s): ${unknownKeys.join(', ')}. ` +
-      `Valid arguments for ${tool.name}: ${valid}. ` +
+      `Unknown argument(s): ${names.join(', ')}. ` +
+      [...valid].map(([where, keys]) => `Valid arguments for ${where}: ${keys}. `).join('') +
       `Pass only these — an unrecognized argument is rejected, not ignored.`
     );
   }
@@ -65,12 +77,12 @@ function formatArgError(tool: ToolDefinition, error: z.ZodError): string {
 export interface VectrosMCPServerOptions {
   /** Vectros API key. REQUIRED. Recommended shape: ssk_live_... or ssk_test_.... */
   apiKey: string;
-  /** Opt-in tool filter. Default: all v0.1 tools enabled. */
+  /** Opt-in tool filter. Default: all tools enabled. */
   tools?: ToolName[];
   /**
-   * Opt-in resource filter (v0.2+). Default: all resources enabled.
-   * Pass `[]` to register zero resources (server advertises no
-   * resources capability via tools/list).
+   * Opt-in resource filter. Default: all resources enabled.
+   * Pass `[]` to register zero resources (the server then advertises no
+   * resources capability).
    */
   resources?: ResourceName[];
   /**
@@ -85,13 +97,13 @@ export interface VectrosMCPServerOptions {
    * Which transport this server will be wired up with. Optional; only
    * affects tool behavior that depends on local filesystem access
    * (currently `document_ingest`'s filePath mode is stdio-only). The
-   * CLI entry points set this — `cli.ts` passes 'stdio', the v0.2
+   * CLI entry points set this — `cli.ts` passes 'stdio',
    * `cli-http.ts` passes 'http'. Programmatic embedders default to
    * 'stdio' semantics if omitted.
    */
   transport?: 'stdio' | 'http';
   /**
-   * If true (default in v0.2), perform a GET /v1/ping check during
+   * If true (the default), perform a GET /v1/ping check during
    * `connect()` to fail-fast on bad credentials BEFORE the MCP
    * client sends its first tool call. The default is safe — callers
    * who don't want the network roundtrip on startup can set false,
@@ -106,9 +118,27 @@ export interface VectrosMCPServerOptions {
   /**
    * Filesystem root that `document_ingest`'s stdio `filePath` mode is
    * jailed to. Overrides `VECTROS_MCP_INGEST_ROOT`; when both are
-   * absent the tool defaults to `process.cwd()`.
+   * absent the tool uses `process.cwd()`, unless that is a file system
+   * root or is or contains the home directory: then it refuses.
    */
   ingestRoot?: string;
+}
+
+/**
+ * Set only while createPerRequestServer builds a server: the HTTP entry's (`cli-http.ts`) server for one request. The process
+ * has already announced its key and warned about its shape once, so a per-request server repeats neither and logs its
+ * setup at debug. Kept off the constructor so it is not part of the public type.
+ */
+let buildingPerRequest = false;
+
+/** Build the HTTP entry's server for one request (see buildingPerRequest). Package-internal. */
+export function createPerRequestServer(opts: VectrosMCPServerOptions): VectrosMCPServer {
+  buildingPerRequest = true;
+  try {
+    return new VectrosMCPServer(opts);
+  } finally {
+    buildingPerRequest = false;
+  }
 }
 
 /**
@@ -120,7 +150,45 @@ export interface RequestScopedConstruction {
   readonly requestScoped: true;
   /** Accept a loopback API base URL (local development). Default false. */
   readonly allowLoopbackBaseUrl?: boolean;
+  /** The connector and context this server answers for; carried in its title, instructions and tool descriptions. */
+  readonly identity?: ConnectorIdentity;
+  /** The header that carries the running tool's name on that tool's API calls. Unset: no header is sent. */
+  readonly toolNameHeader?: string;
 }
+
+/**
+ * A header name the tool-name stamp may use: an `X-` extension header (any case), at most 64 characters, so it cannot be
+ * a standard header such as Authorization.
+ */
+const TOOL_NAME_HEADER = /^[Xx]-[A-Za-z0-9][A-Za-z0-9-]{0,61}$/;
+
+/**
+ * Package-internal access to a server's protocol server and its credential check, for the HTTP paths in this package.
+ * Kept off the class (and out of the package index) so they are not part of its public type.
+ */
+const internals = new WeakMap<VectrosMCPServer, { protocolServer: Server; validateCredentials: () => Promise<void> }>();
+
+/** The MCP protocol server behind a VectrosMCPServer, for an HTTP handler that connects it itself. */
+export function protocolServerOf(server: VectrosMCPServer): Server {
+  const i = internals.get(server);
+  if (!i) throw new Error('not a VectrosMCPServer');
+  return i.protocolServer;
+}
+
+/** Check a server's credential once (GET /v1/ping), as connect() does when validateOnStart is set. */
+export function validateCredentialsOf(server: VectrosMCPServer): Promise<void> {
+  const i = internals.get(server);
+  if (!i) throw new Error('not a VectrosMCPServer');
+  return i.validateCredentials();
+}
+
+/**
+ * The tool whose handler is running, and the server running it, for the API calls made inside it (and only those). One
+ * store for the whole module: an AsyncLocalStorage instance that has been entered stays registered with the process for
+ * good on Node versions before 24 and slows every later async operation, so a store per server (one per hosted request)
+ * would degrade a long-running process without bound.
+ */
+const runningTool = new AsyncLocalStorage<{ owner: VectrosMCPServer; name: string }>();
 
 export class VectrosMCPServer {
   private readonly server: Server;
@@ -131,14 +199,23 @@ export class VectrosMCPServer {
   private readonly environment: string;
   private readonly validateOnStart: boolean;
   private readonly requestScoped: boolean;
+  private readonly identity: ConnectorIdentityText | undefined;
 
   constructor(opts: VectrosMCPServerOptions, construction?: RequestScopedConstruction) {
+    const perRequest = buildingPerRequest;
     const requestScoped = construction?.requestScoped === true;
     this.requestScoped = requestScoped;
+    // Checked first, so a name that cannot identify the connector rejects before anything else is set up; the final text
+    // waits for the tool set, below.
+    this.identity = requestScoped && construction?.identity !== undefined ? connectorIdentityText(construction.identity) : undefined;
+    const toolNameHeader = requestScoped ? construction?.toolNameHeader : undefined;
+    if (toolNameHeader !== undefined && !TOOL_NAME_HEADER.test(toolNameHeader)) {
+      throw new Error('toolNameHeader must be an X- header name: letters, digits and hyphens, at most 64 characters.');
+    }
     // A request-scoped server takes its debug setting from the host's logger, never from the environment.
     this.log = opts.logger ?? createLogger(requestScoped ? { debug: false } : {});
     // Setup lines repeat on every request of a hosted server, so they are debug there.
-    const setup = (obj: object, msg: string) => (requestScoped ? this.log.debug(obj, msg) : this.log.info(obj, msg));
+    const setup = (obj: object, msg: string) => (requestScoped || perRequest ? this.log.debug(obj, msg) : this.log.info(obj, msg));
 
     let apiKey = opts.apiKey;
     if (requestScoped) {
@@ -152,11 +229,13 @@ export class VectrosMCPServer {
     } else {
       // Auth: parse and warn (fail fast on a malformed key).
       const keyInfo = parseApiKey(opts.apiKey);
-      warnOnSuboptimalKey(keyInfo, this.log);
-      this.log.info(
-        { keyPrefix: keyInfo.prefix, keyEnv: keyInfo.env },
-        'authenticated against Vectros',
-      );
+      if (!perRequest) {
+        warnOnSuboptimalKey(keyInfo, this.log);
+        this.log.info(
+          { keyPrefix: keyInfo.prefix, keyEnv: keyInfo.env },
+          'authenticated against Vectros',
+        );
+      }
     }
 
     // SDK client. Validate the base URL here too — the CLI entry
@@ -166,10 +245,21 @@ export class VectrosMCPServer {
     const environment = opts.apiBaseUrl ?? DEFAULT_ENVIRONMENT;
     // A request-scoped server never reads the insecure-base-URL opt-out from the environment: only a Vectros host over HTTPS.
     validateBaseUrl(environment, {
-      warn: (m) => this.log.warn(m),
+      // The process server has already given this warning once; a per-request server logs it at debug.
+      warn: (m) => (perRequest ? this.log.debug(m) : this.log.warn(m)),
       ...(requestScoped ? { allowInsecure: false, allowLoopback: construction?.allowLoopbackBaseUrl === true } : {}),
     });
-    const client = new VectrosClient({ token: apiKey, environment });
+    // With a tool-name header, every API call made while a tool runs carries that tool's name; any other call (the
+    // start-up ping, a resource read) carries none, because the supplier answers only inside a running tool.
+    const toolHeaders = (): Record<string, string> => {
+      const running = this.currentToolName();
+      return toolNameHeader !== undefined && running !== undefined ? { [toolNameHeader]: running } : {};
+    };
+    const client = new VectrosClient({
+      token: apiKey,
+      environment,
+      ...(toolNameHeader !== undefined ? { headers: { [toolNameHeader]: () => this.currentToolName() } } : {}),
+    });
 
     // Stash for connect-time validation.
     this.apiKey = apiKey;
@@ -196,6 +286,7 @@ export class VectrosMCPServer {
         // filesystem, is refused, and no ingest root is passed.
         transport: requestScoped ? 'http' : opts.transport,
         ingestRoot: requestScoped ? undefined : opts.ingestRoot,
+        apiHeaders: toolHeaders,
       });
     });
     setup(
@@ -203,7 +294,15 @@ export class VectrosMCPServer {
       `${this.tools.length} tool(s) enabled`,
     );
 
-    // Build the enabled resource set (v0.2+).
+    // The instructions say whether the tools can write, from the tools this server actually offers (every one declares
+    // readOnlyHint: true, or not), so a host cannot pass one posture and offer another.
+    if (this.identity !== undefined && construction?.identity !== undefined) {
+      this.identity = connectorIdentityText(construction.identity, {
+        readOnly: this.tools.every((t) => t.annotations?.readOnlyHint === true),
+      });
+    }
+
+    // Build the enabled resource set.
     const requestedResources = opts.resources ?? [...RESOURCE_NAMES];
     const invalidResources = requestedResources.filter(
       (n) => !RESOURCE_NAMES.includes(n as ResourceName),
@@ -235,11 +334,12 @@ export class VectrosMCPServer {
       capabilities.resources = {};
     }
     this.server = new Server(
-      { name: '@vectros-ai/mcp-server', version: BUILD_INFO.mcpServer },
-      { capabilities },
+      { name: '@vectros-ai/mcp-server', version: BUILD_INFO.mcpServer, ...(this.identity ? { title: this.identity.title } : {}) },
+      { capabilities, ...(this.identity ? { instructions: this.identity.instructions } : {}) },
     );
 
     this.wireHandlers();
+    internals.set(this, { protocolServer: this.server, validateCredentials: () => this.validateCredentials() });
   }
 
   /**
@@ -249,17 +349,18 @@ export class VectrosMCPServer {
    */
   private wireHandlers(): void {
     // SDK type-union disambiguation note: setRequestHandler's return
-    // type is a ServerResult union that includes a Managed-Agents
+    // type is a ServerResult union that includes a
     // `{task: {...}}` variant. Our handlers return CallToolResult-
     // shaped objects (`{content, isError?}`) — assignable at runtime
     // but TypeScript's strict-distributive union check can't pick
     // the right variant. Cast the return to `unknown` to suppress.
-    this.server.setRequestHandler(ListToolsRequestSchema, async () =>
+    this.server.setRequestHandler('tools/list', async () =>
       ({
         tools: this.tools.map((t) => ({
           name: t.name,
           title: t.title,
-          description: t.description,
+          // A connector's tools carry its identity, since several connectors expose the same tool names side by side.
+          description: this.identity ? t.description + this.identity.toolDescriptionSuffix : t.description,
           // additionalProperties:false advertises strict argument validation to the
           // MCP client (a well-behaved client rejects an unknown key before the call).
           // The server enforces it too (z.object(...).strict() below) so a raw JSON-RPC
@@ -274,7 +375,7 @@ export class VectrosMCPServer {
       }) as unknown as never,
     );
 
-    this.server.setRequestHandler(CallToolRequestSchema, async (req, extra) => {
+    this.server.setRequestHandler('tools/call', async (req, ctx) => {
       const tool = this.tools.find((t) => t.name === req.params.name);
       let result: ToolResult;
       if (!tool) {
@@ -290,12 +391,10 @@ export class VectrosMCPServer {
           result = toolError(tool.name, new Error(formatArgError(tool, parsed.error)));
         } else {
           try {
-            // The MCP SDK's `extra` object exposes sendNotification +
-            // _meta.progressToken. Cast through unknown — the SDK's
-            // generated types over-constrain the notification shape.
-            result = await tool.handler(
-              parsed.data as Record<string, unknown>,
-              extra as unknown as ToolExtra,
+            // The name stamped on the tool's API calls is the tool found in this server's own list above, never a value
+            // read from a header.
+            result = await runningTool.run({ owner: this, name: tool.name }, () =>
+              tool.handler(parsed.data as Record<string, unknown>, toToolExtra(ctx)),
             );
           } catch (err) {
             // Defensive — tool handlers should already catch internally.
@@ -303,7 +402,7 @@ export class VectrosMCPServer {
           }
         }
       }
-      // See header comment on the ListToolsRequestSchema handler for
+      // See the comment on the `tools/list` handler above for
       // why this cast is needed.
       return (this.requestScoped ? this.withoutCredential(result) : result) as unknown as never;
     });
@@ -313,7 +412,7 @@ export class VectrosMCPServer {
     // accept resources/list calls at all, matching the "advertise
     // no resources capability" behavior in the constructor.
     if (this.resources.length > 0) {
-      this.server.setRequestHandler(ListResourcesRequestSchema, async () =>
+      this.server.setRequestHandler('resources/list', async () =>
         ({
           resources: this.resources.map((r) => ({
             uri: r.uri,
@@ -325,7 +424,7 @@ export class VectrosMCPServer {
         }) as unknown as never,
       );
 
-      this.server.setRequestHandler(ReadResourceRequestSchema, async (req) => {
+      this.server.setRequestHandler('resources/read', async (req) => {
         const uri = req.params.uri;
         const resource = this.resources.find((r) => r.uri === uri);
         if (!resource) {
@@ -419,6 +518,12 @@ export class VectrosMCPServer {
     } as ToolResult;
   }
 
+  /** The name of this server's tool whose handler is running in the current async context, if any. */
+  private currentToolName(): string | undefined {
+    const running = runningTool.getStore();
+    return running?.owner === this ? running.name : undefined;
+  }
+
   /** Close the underlying MCP Server. Idempotent. */
   async close(): Promise<void> {
     await this.server.close();
@@ -442,3 +547,15 @@ export class VectrosMCPServer {
   }
 }
 
+/**
+ * v2's handler context mapped onto the {@link ToolExtra} every tool takes, so the tools themselves are unchanged:
+ * v1's `extra.signal`, `extra._meta` and `extra.sendNotification` are v2's `ctx.mcpReq.signal`, `ctx.mcpReq._meta` and
+ * `ctx.mcpReq.notify`. Exported for its unit test.
+ */
+export function toToolExtra(ctx: ServerContext): ToolExtra {
+  return {
+    signal: ctx.mcpReq.signal,
+    _meta: ctx.mcpReq._meta as ToolExtra['_meta'],
+    sendNotification: (notification) => ctx.mcpReq.notify(notification as Parameters<ServerContext['mcpReq']['notify']>[0]),
+  };
+}

@@ -1,7 +1,6 @@
 /**
  * record_batch_write — create (or upsert) up to 50 records in one call.
- * Wraps `client.records.batchWriteRecords()` (API 0.43.0: previously a `501`
- * stub, now live — the same shape `record_batch_get` was adopted in for 0.41.0).
+ * Wraps `client.records.batchWriteRecords()`.
  *
  * Complements record_create: use record_create for one record, and this when
  * you hold several — e.g. filing a parsed table, or seeding a set of tasks —
@@ -83,9 +82,16 @@ const itemSchema = z.strictObject({
         '(BM25 + dense), SEMANTIC (dense only), TEXT (BM25 only), NONE (store-only — the record never ' +
         'appears in hybrid_search/rag_ask, though it stays retrievable by id and by structured-field ' +
         "lookup). Omit to inherit the type schema's default; if that default is NONE and you want these " +
-        'records searchable, set it here, because it cannot be fixed after the write.',
+        'records searchable, set it here. A mode you set here cannot be changed later; a record without one follows ' +
+        "its type's default, also when that default changes (at the record's next write or in a backfill).",
     ),
-  status: z.string().optional().describe('Record lifecycle status. Defaults to ACTIVE server-side.'),
+  status: z
+    .string()
+    .optional()
+    .describe(
+      'Record lifecycle status: `ACTIVE` (the default) or `ARCHIVED`. An archived record is left out of search and recall ' +
+        'but stays stored, readable by id, by lookup and in lists.',
+    ),
   folderId: z.string().optional().describe('Group this record into a folder.'),
   userId: z.string().optional().describe('Owning user id.'),
   scopes: z
@@ -166,9 +172,10 @@ const recordBatchWrite: ToolFactory = ({ client, log }) => ({
     'otherwise returned unchanged, so this is not by itself evidence of a write), conflict (uniqueness ' +
     'or version; error.code SUBJECT_ERASURE_IN_PROGRESS means an erasure of the owner is running, do not retry; ' +
     'erasure_status_unavailable means retry the item), invalid (validation — read `error.message` for which field), forbidden (your ' +
-    'credential lacks the scope or ownership that item needed — fix the credential, not the item), or ' +
+    'credential lacks the scope or ownership that item needed — fix the credential, not the item), ' +
     'not_committed (this item was fine but an all_or_nothing batch was aborted by a different item, so ' +
-    'resubmitting with that one fixed writes this one unchanged).',
+    'resubmitting with that one fixed writes this one unchanged), or not_attempted (the request ran out of time ' +
+    'before this item, nothing was written for it: send these items again).',
   inputSchema,
   // Creates by default, and can overwrite existing records as a FULL replacement when
   // `upsert:true` is passed (destructive to whatever fields the old version carried and
@@ -211,10 +218,8 @@ const recordBatchWrite: ToolFactory = ({ client, log }) => ({
       };
       // maxRetries: 0 is REQUIRED here, not a tuning choice. The SDK retries any
       // 408/429/5xx by replaying the whole request body, and a best_effort batch commits
-      // its items independently — so a rate limit or write-freeze raised partway through
-      // arrives AFTER earlier items are already committed, and the platform deliberately
-      // lets those account-level conditions propagate as a whole-request error rather
-      // than translating them into per-item outcomes. A replay would therefore re-write
+      // its items independently — so a 5xx (a gateway timeout, a storage fault) can arrive
+      // AFTER earlier items are already committed. A replay would therefore re-write
       // everything that had already landed: 30 submitted items can become 36 rows, and
       // only items carrying an `externalId` are protected by idempotency. Retrying a
       // partially-committed batch has to be the caller's decision, made against the

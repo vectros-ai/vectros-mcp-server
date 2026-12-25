@@ -69,6 +69,8 @@ test('construction with default tools registers every shipped tool', () => {
       'agent_list',
       'agent_run',
       'run_get',
+      // 1.0.0 SDK adoption
+      'record_aggregate',
     ].sort(),
   );
 });

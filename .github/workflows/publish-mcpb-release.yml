@@ -14,7 +14,7 @@ name: Publish .mcpb to GitHub Release
 on:
   push:
     branches: [main]
-    paths: ["mcpb/manifest.json", "server.json"]
+    paths: ["mcpb/manifest.json", "mcpb/server/**", "server.json"]
   workflow_dispatch:
 
 concurrency:
@@ -54,6 +54,18 @@ jobs:
       - name: Pack .mcpb (stable filename)
         run: .github/mcpb-packer/node_modules/.bin/mcpb pack mcpb vectros.mcpb
 
+      # The bundle's launcher runs exactly this version from npm, so a release attached before npm has
+      # it would give every new install an extension that cannot start.
+      - name: Check the pinned server version is on npm
+        env:
+          V: ${{ steps.ver.outputs.version }}
+        run: |
+          published="$(npm view "@vectros-ai/mcp-server@$V" version --registry https://registry.npmjs.org || true)"
+          if [ "$published" != "$V" ]; then
+            echo "@vectros-ai/mcp-server@$V is not on npm: the .mcpb pinned to it could not start. Publish it first." >&2
+            exit 1
+          fi
+
       - name: Create or update the GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -65,5 +77,5 @@ jobs:
             gh release create "v$V" vectros.mcpb \
               --target main \
               --title "v$V" \
-              --notes "Vectros MCP server v$V — Claude Desktop one-click install. Download vectros.mcpb and open it in Claude Desktop (Settings → Extensions), then add your Vectros API key (or run \`npx -y @vectros-ai/cli bootstrap\`)."
+              --notes "Vectros MCP server v$V — Claude Desktop one-click install. Download vectros.mcpb and open it in Claude Desktop (Settings → Extensions), then add your Vectros API key (or run \`npx -y @vectros-ai/cli bootstrap --tenant live\`)."
           fi

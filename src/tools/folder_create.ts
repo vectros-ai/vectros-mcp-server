@@ -20,6 +20,7 @@ import { z } from 'zod';
 import type { ToolFactory, ToolResult } from './types.js';
 import { toolError } from './errors.js';
 import { MAX_OWNERSHIP_SCOPES } from './limits.js';
+import { createOptions } from './create-once.js';
 
 const inputSchema = {
   name: z.string().min(1, 'name is required').describe('Folder display name.'),
@@ -45,7 +46,9 @@ const inputSchema = {
       'Scope ownership as `namespace:value` entries, at most 2 (e.g. ["org:<uuid>", "group:eng-team"]). ' +
         '`org` and `client` are reserved namespace names, registered like any other; others are ' +
         'namespaces you registered yourself. This is the ' +
-        'folder\'s COMPLETE scope declaration and values must come from the credential\'s own identity. ' +
+        'folder\'s COMPLETE scope declaration, and each entry must fall inside the `data_scope` of a ' +
+        'single clause of your credential that also grants this write — your identity supplies the ' +
+        'DEFAULT when you state none, it does not limit which value you may state. ' +
         'An empty array `[]` creates a PRIVATE folder owned by the calling user alone. Omit to stamp the ' +
         'credential\'s full identity — the default.',
     ),
@@ -80,7 +83,7 @@ const folderCreate: ToolFactory = ({ client, log }) => ({
           userId: args.userId as string | undefined,
           scopes: args.scopes as string[] | undefined,
         },
-      });
+      }, createOptions(args.slug as string | undefined));
       log.debug({ tool: 'folder_create', id: folder.id, name: folder.name }, 'folder_create ok');
       return { content: [{ type: 'text', text: JSON.stringify(folder, null, 2) }] };
     } catch (err) {

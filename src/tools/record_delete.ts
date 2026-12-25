@@ -4,8 +4,8 @@
  *
  * Scope-gated: the credential must allow `records:d`. A key without it gets a
  * clean permission error (the tool returns isError, never tears down the
- * session). The flagship blueprints deliberately omit records:d, so hard-delete
- * is dark there by default — for archive/soft-delete use record_update to set
+ * session). Some blueprints deliberately omit records:d, so hard-delete
+ * is not available there by default — for archive/soft-delete use record_update to set
  * the record `status` instead.
  */
 import { z } from 'zod';

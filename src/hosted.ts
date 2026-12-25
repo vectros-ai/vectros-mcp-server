@@ -21,8 +21,10 @@
  * authenticating the caller.
  */
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import { VectrosMCPServer, type VectrosMCPServerOptions } from './server.js';
+import { createMcpHandler } from '@modelcontextprotocol/server';
+import { VectrosMCPServer, protocolServerOf, type VectrosMCPServerOptions } from './server.js';
+import { drainRequest, handlerErrorLevel, toWebRequest, writeWebResponse } from './transport/node-web.js';
+import type { ConnectorIdentity } from './connector-identity.js';
 import { createLogger, type Logger } from './log.js';
 
 /**
@@ -42,15 +44,30 @@ export interface RequestServerOptions
   credential: string;
   /** Accept a loopback API base URL (`localhost`, `127.0.0.1`, `::1`), for local development. Default false. */
   allowLoopbackBaseUrl?: boolean;
+  /**
+   * The connector and context this request is answered for. When given, the server's title is the connector's name, its
+   * instructions name both and say whether the tools it offers only read data or also write it, and every tool
+   * description ends with both, so a client showing several connectors' tools side by side can tell them apart. Control,
+   * format and other invisible characters are removed, the names are cut to 64 and 100 characters, and each is quoted.
+   * Rejects when a name has no visible characters.
+   */
+  identity?: ConnectorIdentity;
+  /**
+   * The name of a header that carries the running tool's name, for example `X-Vectros-Mcp-Tool`. When given, every
+   * Vectros API call a tool makes while it runs carries that header, set to the tool's name as this server lists it;
+   * listing tools, reading resources and every other call carry none, and nothing is sent to a host other than the
+   * Vectros API. Must be an `X-` header name.
+   */
+  toolNameHeader?: string;
 }
 
 /** Build the server for one request. Connect it to a fresh transport, and close both when the request ends. */
 export function createRequestServer(opts: RequestServerOptions): VectrosMCPServer {
-  const { credential, tools, resources, apiBaseUrl, logger, allowLoopbackBaseUrl } = opts;
+  const { credential, tools, resources, apiBaseUrl, logger, allowLoopbackBaseUrl, identity, toolNameHeader } = opts;
   // Only the options a host may set are read, so a caller cannot turn on file access or a start-up ping at runtime.
   return new VectrosMCPServer(
     { apiKey: credential, tools, resources, apiBaseUrl, logger: logger ?? defaultLogger(), transport: 'http', validateOnStart: false },
-    { requestScoped: true, allowLoopbackBaseUrl: allowLoopbackBaseUrl === true },
+    { requestScoped: true, allowLoopbackBaseUrl: allowLoopbackBaseUrl === true, identity, toolNameHeader },
   );
 }
 
@@ -63,8 +80,17 @@ export interface HandleRequestOptions extends RequestServerOptions {
 }
 
 /**
- * Answer one MCP request: build a server and a stateless transport, handle the request, and close both once the
- * response has finished. Only `POST` is served; any other method (a `GET` event stream, a `DELETE` of a session) is
+ * The origin the Web `Request` handed to the SDK is built on. Only the path and the body are read; the request's own
+ * `Host` header is never trusted for anything (checking it is the host's job, see above).
+ */
+const REQUEST_ORIGIN = 'http://mcp.invalid';
+
+/**
+ * Answer one MCP request: build a server for the request, handle it, and close everything once the response has
+ * finished. Both protocol eras are served on the same URL (MCP SDK v2 `createMcpHandler`): a
+ * 2026-07-28 client (`server/discover`, no `initialize`) takes the modern path, and a 2025-era client (`initialize`,
+ * `initialized`, `tools/list`) the stateless legacy path; one server definition backs both, so their tool lists and
+ * identity text cannot drift. Only `POST` is served; any other method (a `GET` event stream, a `DELETE` of a session) is
  * answered `405`, since a stateless server keeps no stream or session. Rejects when the server cannot be built (an
  * empty credential, a base URL that is not a Vectros host) or the request cannot be handled; check `res.headersSent`
  * before writing an error response.
@@ -76,26 +102,48 @@ export async function handleHostedMcpRequest(req: IncomingMessage, res: ServerRe
     return;
   }
   const { parsedBody, ...serverOpts } = opts;
+  // Built before the handler so that a bad credential or base URL rejects here, before anything is written.
   const server = createRequestServer(serverOpts);
-  const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+  let handlerError: Error | undefined;
+  const handler = createMcpHandler(() => protocolServerOf(server), {
+    legacy: 'stateless',
+    onerror: (err) => {
+      handlerError ??= err;
+    },
+  });
   let closed = false;
-  const closeBoth = async () => {
+  const closeAll = async () => {
     if (closed) return;
     closed = true;
-    await transport.close().catch(() => undefined);
+    await handler.close().catch(() => undefined);
     await server.close().catch(() => undefined);
   };
   res.on('close', () => {
-    void closeBoth();
+    void closeAll();
   });
+  let status = 0;
   try {
-    await server.connect(transport);
-    await transport.handleRequest(req, res, parsedBody);
+    const response = await handler.fetch(
+      toWebRequest(req, REQUEST_ORIGIN, parsedBody !== undefined, res),
+      parsedBody !== undefined ? { parsedBody } : undefined,
+    );
+    status = response.status;
+    await writeWebResponse(res, response);
+    if (parsedBody === undefined) drainRequest(req);
   } catch (err) {
-    await closeBoth();
+    await closeAll();
     throw err;
   }
   // The 'close' listener above was attached after the response may already have closed (a host that answered early, or
   // a client that had gone); a listener added after the event never runs, so close here in that case.
-  if (res.writableEnded || res.destroyed) await closeBoth();
+  if (res.writableEnded || res.destroyed) await closeAll();
+  // Logged through the same logger the request's server uses (the shared default when the host gave none), so the
+  // error is never dropped. A request the client got wrong (answered 4xx) is routine, since some clients send one on
+  // every new connection, so it is debug; a server-side failure is warn.
+  if (handlerError) {
+    const log = serverOpts.logger ?? defaultLogger();
+    log[handlerErrorLevel(status)]({ err: String(handlerError), status }, 'hosted MCP handler reported an error');
+  }
 }
+
+export { handlerErrorLevel };

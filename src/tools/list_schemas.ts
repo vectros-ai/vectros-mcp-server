@@ -10,11 +10,10 @@
  * Default behavior (no args) returns every schema the credential can
  * see — scoped by AccessProfile for `ssk_*` keys.
  *
- * As of SDK 0.23 `listSchemas` returns the `{ data, nextCursor }` page
- * envelope (page size 20, server-capped at 100) — not a bare array. We
+ * `listSchemas` returns the `{ data, nextCursor }` page
+ * envelope (page size 20, server-capped at 100). We
  * DRAIN every page (schemas are small metadata objects; the full catalog
- * fits agent context) and serialize the flat `SchemaResponse[]`, preserving
- * the v0.1/v0.2 bare-array agent contract across the envelope change. See
+ * fits agent context) and serialize the flat `SchemaResponse[]`. See
  * src/paging.ts.
  *
  * No MCP-specific result cap applies — unlike record_query/hybrid_search,

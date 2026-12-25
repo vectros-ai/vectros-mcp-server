@@ -28,10 +28,14 @@
  */
 import { z } from 'zod';
 import { readFile, realpath } from 'node:fs/promises';
+import { homedir, userInfo } from 'node:os';
 import { basename, extname, resolve, relative, isAbsolute } from 'node:path';
 import type { ToolFactory, ToolResult } from './types.js';
 import { toolError } from './errors.js';
+import { chooseFolderMessage, howToChooseFolder, isPemKeyFile, isRefusedPath, isTooWideByDefault } from './ingest-guard.js';
 import { MAX_OWNERSHIP_SCOPES } from './limits.js';
+import { resolveIdentity } from '../identity.js';
+import { createOptions } from './create-once.js';
 
 /** Thrown when a filePath escapes the ingest jail. */
 class IngestPathError extends Error {
@@ -41,35 +45,30 @@ class IngestPathError extends Error {
   }
 }
 
-/**
- * Path segments that are never ingestable, even when they sit inside the
- * configured root (defense-in-depth on top of the jail). Lower-cased.
- */
-const DENIED_SEGMENTS = new Set([
-  '.ssh',
-  '.aws',
-  '.gnupg',
-  '.kube',
-  '.docker',
-]);
-/** Sensitive basenames denied regardless of directory. Lower-cased. */
-const DENIED_BASENAMES = new Set([
-  '.env',
-  'credentials',
-  'id_rsa',
-  'id_ed25519',
-  'id_ecdsa',
-  'id_dsa',
-  '.npmrc',
-  '.netrc',
-  '.pgpass',
-]);
+function deniedPath(filePath: string): IngestPathError {
+  return new IngestPathError(`filePath "${filePath}" is a credential file, or is in a credential folder, and is never uploaded from disk.`);
+}
+
+/** The home directory as the environment and as the user database name it, resolved; an unknown one is left out. */
+async function homeDirectories(): Promise<string[]> {
+  const homes: string[] = [];
+  for (const read of [homedir, () => userInfo().homedir]) {
+    try {
+      const home = read();
+      if (home) homes.push(await realpath(home).catch(() => resolve(home)));
+    } catch {
+      // No entry for this user: the other source, and the file system root, still apply.
+    }
+  }
+  return homes;
+}
 
 /**
  * Canonicalize `filePath` and confine it to `ingestRoot`. Returns the
  * canonical (symlink-resolved) absolute path on success; throws
  * {@link IngestPathError} on a traversal / absolute / symlink escape, a path
- * outside the root, a non-existent file, or a denied sensitive path.
+ * outside the root, a non-existent file, or a denied sensitive path. With no
+ * `chosenRoot` the root is the working directory, unless that is too wide.
  *
  * The model supplies `filePath`; a prompt-injection adversary would otherwise
  * read `~/.aws/credentials` / `~/.ssh/id_rsa` and exfiltrate it as a document.
@@ -80,7 +79,8 @@ const DENIED_BASENAMES = new Set([
  * mid-call) is out of scope — an attacker with write access inside the ingest
  * root already shares the operator's trust boundary.
  */
-async function resolveJailedPath(filePath: string, ingestRoot: string): Promise<string> {
+async function resolveJailedPath(filePath: string, chosenRoot: string | undefined): Promise<string> {
+  const ingestRoot = chosenRoot ?? process.cwd();
   let canonicalRoot: string;
   try {
     canonicalRoot = await realpath(resolve(ingestRoot));
@@ -91,6 +91,12 @@ async function resolveJailedPath(filePath: string, ingestRoot: string): Promise<
     );
   }
 
+  if (chosenRoot === undefined && isTooWideByDefault(canonicalRoot, await homeDirectories())) {
+    throw new IngestPathError(chooseFolderMessage(canonicalRoot));
+  }
+
+  const howTo = chosenRoot === undefined ? ` No folder is set, so the folder the server was started in is used. ${howToChooseFolder()}` : '';
+
   // resolve() lets an ABSOLUTE filePath override the root entirely — that is
   // caught by the containment check below (the canonical path won't be inside
   // the root). realpath() resolves symlinks, defeating in-root symlink escapes.
@@ -100,7 +106,7 @@ async function resolveJailedPath(filePath: string, ingestRoot: string): Promise<
     canonical = await realpath(requested);
   } catch {
     throw new IngestPathError(
-      `Cannot read filePath "${filePath}": no such file under the ingest root "${canonicalRoot}".`,
+      `Cannot read filePath "${filePath}": no such file under the ingest root "${canonicalRoot}".` + howTo,
     );
   }
 
@@ -108,16 +114,12 @@ async function resolveJailedPath(filePath: string, ingestRoot: string): Promise<
   if (rel === '' || rel.startsWith('..') || isAbsolute(rel)) {
     throw new IngestPathError(
       `filePath "${filePath}" resolves outside the allowed ingest root "${canonicalRoot}". ` +
-        `Set VECTROS_MCP_INGEST_ROOT to permit a different directory.`,
+        (howTo ? howTo.trimStart() : 'Set VECTROS_MCP_INGEST_ROOT to permit a different directory.'),
     );
   }
 
-  const lowerSegs = canonical.toLowerCase().split(/[\\/]+/);
-  if (lowerSegs.some((s) => DENIED_SEGMENTS.has(s)) || DENIED_BASENAMES.has(basename(canonical).toLowerCase())) {
-    throw new IngestPathError(
-      `filePath "${filePath}" matches a denied sensitive-path pattern and cannot be ingested.`,
-    );
-  }
+  // The resolved file, and the name that was asked for: a refused name that is a link stays refused.
+  if (isRefusedPath(canonical) || isRefusedPath(requested)) throw deniedPath(filePath);
 
   return canonical;
 }
@@ -178,7 +180,10 @@ const inputSchema = {
   title: z
     .string()
     .min(1, 'title is required')
-    .describe('Human-readable document title — appears in search results and the UI.'),
+    .describe(
+      'Human-readable document title — appears in search results and the UI. Text mode only: in file mode the ' +
+        "document's title is the file's name (change it afterwards with document_update).",
+    ),
   indexMode: z
     .enum(['HYBRID', 'SEMANTIC', 'TEXT', 'NONE'])
     .optional()
@@ -271,7 +276,8 @@ const inputSchema = {
         'STDIO TRANSPORT ONLY — rejected on HTTP transport (remote MCP servers can\'t read your filesystem; ' +
         'use text mode or call the SDK\'s uploadDocument directly). ' +
         'Must resolve INSIDE the configured ingest root (VECTROS_MCP_INGEST_ROOT, else the server\'s working ' +
-        'directory); paths that escape it (traversal/absolute/symlink) or match a sensitive pattern are rejected. ' +
+        'directory, unless that is a file system root or is or contains the home directory); paths that escape it ' +
+        '(traversal/absolute/symlink) and credential files (such as .env, .mcp.json, *.pem) are rejected. ' +
         'An empty (0-byte) file is refused.',
     ),
   fileType: z
@@ -292,23 +298,26 @@ const inputSchema = {
     .string()
     .optional()
     .describe('Optional folder to ingest into. Default: tenant root.'),
-  userId: z.string().optional().describe('Owning user ID. Optional.'),
+  userId: z.string().optional().describe('Owning user ID. Optional. For an existing externalId it is compared, not changed (see `scopes`).'),
   scopes: z
     .array(z.string())
     .max(MAX_OWNERSHIP_SCOPES, `scopes accepts at most ${MAX_OWNERSHIP_SCOPES} entries`)
     .optional()
     .describe(
-      'TEXT MODE ONLY. Scope ownership as `namespace:value` entries, at most 2 (e.g. ["org:<uuid>", ' +
+      'Scope ownership as `namespace:value` entries, at most 2 (e.g. ["org:<uuid>", ' +
         '"group:eng-team"]). `org` and `client` are reserved namespace names, registered like any ' +
-        'other; others are namespaces you registered yourself. This is the document\'s COMPLETE scope declaration and values must come from the ' +
-        'credential\'s own identity. An empty array `[]` creates a PRIVATE document owned by the calling ' +
-        'user alone. Omit to stamp the credential\'s full identity — the default. Rejected with `filePath` ' +
-        '(file uploads do not accept a scope declaration): a file-uploaded document is stamped with the ' +
-        'credential\'s full identity.',
+        'other; others are namespaces you registered yourself. This is the document\'s COMPLETE scope declaration, and each entry must fall ' +
+        'inside the `data_scope` of a single clause of your credential that also grants this write — your identity ' +
+        'supplies the DEFAULT when you state none, it does not limit which value you may state. An empty array `[]` creates a PRIVATE document owned by the calling ' +
+        'user alone. Omit to stamp the credential\'s full identity — the default. It applies when the call creates the ' +
+        'document. An existing externalId keeps its ownership: a file upload, or a text `upsert`, is refused with the ' +
+        'document unchanged when `scopes` or `userId` differs from it, or when `[]` meets a document that is not the ' +
+        'user\'s own (this check needs documents:r). With a session token, pass `userId` when you re-upload your own ' +
+        'private file.',
     ),
 };
 
-const documentIngest: ToolFactory = ({ client, log, transport, ingestRoot }) => ({
+const documentIngest: ToolFactory = ({ client, log, transport, ingestRoot, apiKey, environment, apiHeaders }) => ({
   name: 'document_ingest',
   title: 'Ingest a new document (text body or file upload)',
   description:
@@ -320,19 +329,22 @@ const documentIngest: ToolFactory = ({ client, log, transport, ingestRoot }) => 
     'is terminal: INDEXED, SKIPPED (no indexable text: `extraction.outcome` says why, e.g. NO_TEXT for a ' +
     'scanned page, NOT_EXTRACTED for audio, video, an image or an archive), STORED (indexMode NONE) or FAILED. EXCEPTION — re-ingesting file mode against an externalId that already has a document ' +
     '(response `created:false`): the file body is replaced by ANY such re-ingest, whether or not `upsert` was ' +
-    'set (`upsert` there only additionally applies `payload`/`title` to the matched document). The document ' +
+    'set (`upsert` there only additionally applies `payload` and the file name as the title to the matched document). The document ' +
     'keeps serving the OLD file\'s bytes until the new one is adopted, and indexStatus already reads INDEXED ' +
-    'left over from that old file, so polling it returns immediately without waiting for the new content. Poll ' +
-    '`document_get` and watch `fileItemId` instead — once it differs from the value it held before this call, ' +
-    'the new file has been adopted. Re-request any download URL after that: one minted before adoption can ' +
-    'stop working even within its stated `downloadExpires`.\n' +
+    'left over from that old file, so polling it returns immediately without waiting for the new content. ' +
+    'Read `fileItemId` with `document_get` before the call, then poll until it changes (adopted), then until ' +
+    '`extraction` is present and `indexStatus` is terminal; FAILED ends the wait even without `extraction`, ' +
+    'unless it was FAILED before the call. Allow more than 15 minutes; if `fileItemId` has not changed by ' +
+    'then, `indexFailure.code` SUBSCRIPTION_LIMIT_EXCEEDED means the new file was refused. Request any ' +
+    'download URL again after `fileItemId` changes: an earlier one can stop working before its ' +
+    '`downloadExpires`.\n' +
     'Either `text` or `filePath` must be present; both is an error. ' +
     'Idempotent by `externalId` (re-ingest returns the existing document, not a duplicate — requires ' +
     'documents:r in addition to documents:c, since being handed the existing document is a read of it; in FILE MODE ' +
     'a re-ingest against an existing externalId needs documents:u). ' +
     'TEXT MODE: without `upsert`, the existing document\'s content is genuinely unchanged. FILE MODE: as noted ' +
     'above, a re-ingest against an existing externalId always replaces the file body regardless of `upsert` — ' +
-    'only the `payload`/`title` metadata overwrite is gated by it. To UPDATE an ' +
+    '`upsert` only decides whether `payload` and the title (the file name) are overwritten too. To UPDATE an ' +
     'existing document instead — re-index an edited body — pass `upsert:true` with the same `externalId` ' +
     '(and the same `schemaId`); this is the re-sync primitive for keeping a knowledge base current. Pass ' +
     '`schemaId` + `payload` for a typed, lookup-queryable document (records parity). ' +
@@ -360,7 +372,7 @@ const documentIngest: ToolFactory = ({ client, log, transport, ingestRoot }) => 
     const schemaId = args.schemaId as string | undefined;
     const upsert = args.upsert as boolean | undefined;
     const confirmUntyped = args.confirmUntyped as boolean | undefined;
-    // Preserve the legacy default (HYBRID) for untyped documents; when a schema is
+    // An untyped document defaults to HYBRID; when a schema is
     // bound, omit indexMode so the schema's declared default is inherited (the API
     // rejects a request with neither). An explicit value — including NONE — always wins.
     const indexMode =
@@ -392,22 +404,6 @@ const documentIngest: ToolFactory = ({ client, log, transport, ingestRoot }) => 
       );
     }
 
-    // Scope gate — the file-upload init endpoint does not accept a `scopes`
-    // declaration, so passing it through would be SILENTLY DROPPED and the
-    // document stamped with the credential's full identity. For `scopes: []`
-    // (a private document) that would be a silent tier ESCALATION —
-    // intended-private content becoming org/team-visible. Fail loud instead.
-    if (filePath && args.scopes !== undefined) {
-      return toolError(
-        'document_ingest',
-        new Error(
-          '`scopes` is not supported with `filePath` — file uploads do not accept a scope declaration, and ' +
-            'silently ignoring it could make an intended-private document team-visible. Use `text` mode to ' +
-            'declare scopes, or omit `scopes` (the upload is stamped with the credential\'s full identity).',
-        ),
-      );
-    }
-
     // storeText gate — the flag is a FILE-mode retention knob for the uploaded
     // file's EXTRACTED text. The inline-text path has no storeText field at all
     // (a text body is ALWAYS retained), so forwarding it there does nothing.
@@ -432,7 +428,42 @@ const documentIngest: ToolFactory = ({ client, log, transport, ingestRoot }) => 
       schemaId,
       externalId: args.externalId as string | undefined,
       userId: args.userId as string | undefined,
+      // Absent and `[]` differ on both paths: absent stamps the credential's full identity, `[]` makes the
+      // document private to the calling user. Never default or prune it.
+      scopes: args.scopes as string[] | undefined,
     };
+
+    // Writing to an existing document never changes its ownership: the API keeps the stored owner and scopes. So when the
+    // call names an owner or scopes, content meant to be private could land in a document others can read. The stored
+    // ownership is compared first, before any request that writes.
+    const checksOwnership =
+      common.externalId !== undefined && (common.scopes !== undefined || common.userId !== undefined);
+    const refusal = async (stored: StoredOwnership, notSent: string): Promise<ToolResult | undefined> => {
+      const reason = await ownershipRefusal(stored, common, async () =>
+        (await resolveIdentity({ log, apiKey, environment, headers: apiHeaders?.() })).dataScope?.userId,
+      );
+      return reason === undefined
+        ? undefined
+        : toolError(
+            'document_ingest',
+            new Error(`${reason} The document's content and ownership were not changed, and ${notSent}.`),
+          );
+    };
+    /** The error for an upsert that reached another document than the one compared, or undefined. */
+    const otherDocument = (
+      checkedId: string,
+      answer: { id?: string; created?: boolean } | undefined,
+      done: string,
+    ): ToolResult | undefined =>
+      answer?.created === false && answer.id !== checkedId
+        ? toolError(
+            'document_ingest',
+            new Error(
+              `This externalId moved to another document (${answer.id}) during the call, and that document's ownership ` +
+                `was not compared. ${done} Check it with document_get before you try again.`,
+            ),
+          )
+        : undefined;
 
     try {
       // ── Text mode ────────────────────────────────────────────────
@@ -440,19 +471,18 @@ const documentIngest: ToolFactory = ({ client, log, transport, ingestRoot }) => 
       // storeText is not part of the text contract (it is a file-upload knob),
       // so it is not forwarded here even if the caller supplied it.
       if (text) {
-        const result = await client.documents.ingestDocument({
-          upsert,
-          confirmUntyped,
-          body: {
-            title,
-            text,
-            indexMode,
-            // Scope ownership is a TEXT-mode contract only (the upload-init
-            // endpoint has no scopes field — see the gate above).
-            scopes: args.scopes as string[] | undefined,
-            ...common,
-          },
-        });
+        const request = { confirmUntyped, body: { title, text, indexMode, ...common } };
+        const compareFirst = checksOwnership && upsert === true;
+        // Without `upsert` the API creates the document, or answers with the existing one and writes nothing.
+        let result = await client.documents.ingestDocument({ ...request, upsert: compareFirst ? undefined : upsert }, createOptions(common.externalId));
+        if (compareFirst && result?.created === false) {
+          const refused = await refusal(result, 'the text was not applied');
+          if (refused) return refused;
+          const checkedId = result.id!;
+          result = await client.documents.ingestDocument({ ...request, upsert });
+          const other = otherDocument(checkedId, result, 'Your text was written to it.');
+          if (other) return other;
+        }
         log.debug(
           { tool: 'document_ingest', mode: 'text', id: result?.id, indexMode },
           'document_ingest text ok',
@@ -463,13 +493,14 @@ const documentIngest: ToolFactory = ({ client, log, transport, ingestRoot }) => 
       }
 
       // ── File mode (stdio transport) ──────────────────────────────
-      // 3-step flow per recon: uploadDocument → PUT bytes → return.
+      // 3-step flow: uploadDocument → PUT bytes → return.
       // Caller can poll with document_get to confirm INDEXED.
       //
       // SECURITY: the path is model-supplied; jail it to the configured
       // ingest root (VECTROS_MCP_INGEST_ROOT, else the process cwd) and reject
       // traversal / absolute / symlink escapes BEFORE reading any bytes.
-      const root = ingestRoot ?? process.env.VECTROS_MCP_INGEST_ROOT ?? process.cwd();
+      // A blank setting counts as none.
+      const root = [ingestRoot, process.env.VECTROS_MCP_INGEST_ROOT].find((r) => r !== undefined && r.trim() !== '');
       let safePath: string;
       try {
         safePath = await resolveJailedPath(filePath!, root);
@@ -489,6 +520,8 @@ const documentIngest: ToolFactory = ({ client, log, transport, ingestRoot }) => 
         );
       }
 
+      if (isPemKeyFile(safePath, bytes) || isPemKeyFile(filePath!, bytes)) return toolError('document_ingest', deniedPath(filePath!));
+
       // The upload must declare the file's exact length, which is at least 1 byte, so an empty file cannot be uploaded.
       // Refused here, before any document is created.
       if (bytes.length === 0) {
@@ -504,8 +537,7 @@ const documentIngest: ToolFactory = ({ client, log, transport, ingestRoot }) => 
       // storeText forwards the caller's retention choice to the file path (default
       // true — retain the extracted text; false discards it once indexing completes).
       const storeTextFile = (args.storeText as boolean | undefined) ?? true;
-      const upload = await client.documents.uploadDocument({
-        upsert,
+      const request = {
         confirmUntyped,
         fileName,
         fileType,
@@ -515,7 +547,30 @@ const documentIngest: ToolFactory = ({ client, log, transport, ingestRoot }) => 
         indexMode,
         storeText: storeTextFile,
         ...common,
-      });
+      };
+      // With `upsert` the API writes `payload` and the title while it answers this request, so when the ownership is to be
+      // compared, the first request goes without it.
+      let upload = await client.documents.uploadDocument({ ...request, upsert: checksOwnership ? undefined : upsert }, createOptions(common.externalId));
+      if (checksOwnership && upload?.created === false && upload.id) {
+        const checkedId = upload.id;
+        let stored: StoredOwnership;
+        try {
+          stored = await client.documents.getDocument({ id: checkedId });
+        } catch (err) {
+          stored = err instanceof Error ? err : new Error(String(err));
+        }
+        const refused = await refusal(stored, 'the file was not uploaded');
+        if (refused) return refused;
+        if (upsert) {
+          upload = await client.documents.uploadDocument({ ...request, upsert });
+          const other = otherDocument(
+            checkedId,
+            upload,
+            'The file was not uploaded, but the file name as title and any `payload` were written to it.',
+          );
+          if (other) return other;
+        }
+      }
 
       const uploadUrl = upload?.uploadUrl as string | undefined;
       const docId = upload?.id as string | undefined;
@@ -565,14 +620,17 @@ const documentIngest: ToolFactory = ({ client, log, transport, ingestRoot }) => 
       const uploadCreated = upload?.created as boolean | undefined;
       const note =
         uploadCreated === false
-          ? 'File replaced: this re-ingest matched an existing externalId, which always replaces that document\'s ' +
-            'file body (upsert or not — upsert only additionally applies payload/title to it). The next ' +
+          ? 'Replacement uploaded: this re-ingest matched an existing externalId, which always replaces that document\'s ' +
+            'file body (upsert or not — upsert only additionally applies payload and the file name as the title). The next ' +
             'document_get call may already show indexStatus: INDEXED — that is left over from the PREVIOUS file, ' +
             'not confirmation the new one is ready, and the document keeps serving the old file\'s bytes until ' +
-            'adoption completes. Poll document_get(id) and watch fileItemId instead: once it differs from the ' +
-            'value it held before this call, the new file has been adopted. Any download URL already held for ' +
-            'this document was minted for the old file and can stop working before its stated downloadExpires ' +
-            'once adoption happens — request a fresh one after fileItemId changes.'
+            'adoption completes. ' +
+            'Poll document_get(id) until fileItemId differs from its value before this call (adopted), ' +
+            'then until extraction is present and indexStatus is INDEXED, SKIPPED or STORED, or until ' +
+            'indexStatus is FAILED (unless it was FAILED before this call: then wait for extraction). ' +
+            'Allow more than 15 minutes; if fileItemId has not changed by then, indexFailure.code ' +
+            'SUBSCRIPTION_LIMIT_EXCEEDED means the new file was refused. Request any download URL again ' +
+            'after fileItemId changes: an earlier one can stop working before its downloadExpires.'
           : 'File uploaded; indexing is asynchronous. Poll document_get(id) until indexStatus is INDEXED, ' +
             'SKIPPED (no indexable text; see extraction.outcome), STORED or FAILED.';
 
@@ -601,17 +659,64 @@ const documentIngest: ToolFactory = ({ client, log, transport, ingestRoot }) => 
 
 export default documentIngest;
 
+/** An existing document's ownership as the API returned it, or the error from reading it. */
+type StoredOwnership = { id?: string; scopes?: unknown; userId?: string } | Error | undefined;
+
+/**
+ * Why content must not go into an existing document, and what to do about it, or undefined when its ownership is the
+ * one asked for.
+ *
+ * An empty `scopes` list alone does not mean "private": a document with no owner at all has one too, and so does another
+ * user's private document. So for `scopes: []` the owner must be the expected user as well: `userId`, else the user the
+ * credential acts as. When that can't be established, the content is refused.
+ */
+async function ownershipRefusal(
+  stored: StoredOwnership,
+  want: { scopes?: string[]; userId?: string },
+  callerUserId: () => Promise<string | undefined>,
+): Promise<string | undefined> {
+  const existing = 'This externalId already has a document, and';
+  if (stored instanceof Error) {
+    return `${existing} its ownership could not be read to compare it (${stored.message}). The check needs documents:r.`;
+  }
+  if (!Array.isArray(stored?.scopes)) return `${existing} the API did not return its \`scopes\` to compare them.`;
+  const differs = (what: string): string =>
+    `${existing} ${what}. Use another \`externalId\`, or first change its ownership with document_update ` +
+    `(documentId ${stored.id}, \`userId\` and \`scopes\` together).`;
+
+  if (want.scopes !== undefined) {
+    const wanted = new Set(want.scopes);
+    const have = new Set(stored.scopes as string[]);
+    if (wanted.size !== have.size || ![...wanted].every((v) => have.has(v))) {
+      return differs(`its \`scopes\` are ${JSON.stringify([...have])}, not ${JSON.stringify([...wanted])}`);
+    }
+    if (wanted.size > 0 && want.userId === undefined) return undefined;
+  }
+  if (!stored.userId) return differs('it has no owning user');
+  let owner = want.userId;
+  if (owner === undefined) {
+    try {
+      owner = await callerUserId();
+    } catch {
+      // Left undefined: refused below, like a credential that acts as no user.
+    }
+    if (owner === undefined) {
+      return `${existing} the user you act as could not be determined, to check that it is yours. Pass \`userId\`.`;
+    }
+  }
+  return stored.userId === owner ? undefined : differs('it belongs to another user');
+}
+
 /**
  * The headers a presigned upload URL requires, as named by the upload response.
  *
  * Every upload sends `size`, so the URL is signed for an exact `Content-Type` and length, and the response's `requiredHeaders` map
  * carries every header the PUT must send, the `Content-Type` among them (the media type in its stored form, which can differ from the
- * `fileType` sent). The platform can also bake an S3 conditional-write precondition (for example `If-None-Match: *`, which makes the
+ * `fileType` sent). The platform can also bake a conditional-write precondition (for example `If-None-Match: *`, which makes the
  * URL single-use) into the signature. A PUT that omits one of these, or changes its value, fails signature validation with a 403
  * before the bytes are accepted.
  *
- * The map is used when present; otherwise the older single `requiredHeaderName`/`requiredHeaderValue` pair, so an API version that
- * does not return the map still works. Read from the response, never hard-coded, and checked at runtime.
+ * The map is used when present; otherwise the single `requiredHeaderName`/`requiredHeaderValue` pair. Read from the response, never hard-coded, and checked at runtime.
  */
 export function presignedUploadHeaders(response: unknown): Record<string, string> {
   if (typeof response !== 'object' || response === null) return {};

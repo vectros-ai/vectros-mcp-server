@@ -53,3 +53,26 @@ test('a populated scopes array is carried verbatim', async () => {
   const body = await capturedBody(['group:eng']);
   assert.ok(body.includes('"scopes":["group:eng"]'), `expected the scope value on the wire, got: ${body}`);
 });
+
+/** The same proof for a file upload's own request type. */
+async function capturedUploadBody(scopes?: string[]): Promise<Record<string, unknown>> {
+  const orig = globalThis.fetch;
+  let body = '{}';
+  globalThis.fetch = (async (_url: unknown, init?: { body?: unknown }) => {
+    body = String(init?.body);
+    return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } });
+  }) as typeof fetch;
+  try {
+    const client = new VectrosClient({ token: 'ssk_live_test', environment: 'https://api.staging.vectros.ai' });
+    await client.documents.uploadDocument({ fileName: 'a.txt', fileType: 'text/plain', size: 1, scopes });
+  } finally {
+    globalThis.fetch = orig;
+  }
+  return JSON.parse(body) as Record<string, unknown>;
+}
+
+test('uploadDocument: scopes absent, empty and populated all reach the wire as given', async () => {
+  assert.equal('scopes' in (await capturedUploadBody(undefined)), false);
+  assert.deepEqual((await capturedUploadBody([])).scopes, []);
+  assert.deepEqual((await capturedUploadBody(['group:eng'])).scopes, ['group:eng']);
+});

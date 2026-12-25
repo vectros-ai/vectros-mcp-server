@@ -13,10 +13,9 @@
  * `document_ask` for question-driven extraction on large documents.
  * Truncation surfaces as `truncated: true` in the response.
  *
- * `getDocumentText` returns 404 when the document was ingested
- * whose text is not retained. We handle this gracefully — surface
- * `textAvailable: false` in the response so the agent knows
- * `document_ask` is the right next step instead of returning isError.
+ * `getDocumentText` returns 404 for a document
+ * whose text is not retained or not readable yet. We handle this gracefully — surface
+ * `textAvailable: false` in the response instead of returning isError.
  */
 import { z } from 'zod';
 import type { ToolFactory, ToolResult } from './types.js';

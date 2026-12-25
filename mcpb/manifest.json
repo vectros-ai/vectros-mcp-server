@@ -2,9 +2,9 @@
   "manifest_version": "0.3",
   "name": "vectros",
   "display_name": "Vectros — Memory for Agents",
-  "version": "0.23.1",
+  "version": "1.0.0",
   "description": "Backend-as-a-service for AI products, over MCP: records, documents, search and grounded answers.",
-  "long_description": "Vectros is a backend-as-a-service built for AI products: a typed database, document ingestion, hybrid search, secure inference and serverless functions, behind one API. Every caller, whether a person, an agent or your own code, gets exactly the access you define, walled off from every other customer. This extension connects Claude Desktop to your Vectros tenant through 26 data-plane tools (typed records, documents, hybrid search, citation-grounded RAG, and running your stored agents). The server itself makes no call to the web and scrapes nothing; a stored agent you run can fetch a page when its definition lists web_fetch and your tenant's owner has switched it on. Web search is off on the platform by default.\n\nYou provide a least-privilege scoped key (ssk_...). Don't have one yet? Run `npx -y @vectros-ai/cli bootstrap` — it mints a scoped key and an AccessProfile for you (a one-time developer-portal sign-in is required).",
+  "long_description": "Vectros is a backend-as-a-service built for AI products: a typed database, document ingestion, hybrid search, secure inference and serverless functions, behind one API. Every caller, whether a person, an agent or your own code, gets exactly the access you define, walled off from every other customer. This extension connects Claude Desktop to your Vectros tenant through 27 data-plane tools (typed records, documents, hybrid search, citation-grounded RAG, and running your stored agents). The server itself makes no call to the web and scrapes nothing; a stored agent you run can search the web when its definition lists web_search, and fetch a page when it lists web_fetch and your tenant's owner has switched that on.\n\nYou provide a least-privilege scoped key (ssk_...). Don't have one yet? Run `npx -y @vectros-ai/cli bootstrap --tenant live` — it mints a scoped key and an AccessProfile for you (a one-time developer-portal sign-in is required).",
   "author": {
     "name": "Vectros",
     "url": "https://vectros.ai"
@@ -19,7 +19,8 @@
       "command": "node",
       "args": ["${__dirname}/server/index.js"],
       "env": {
-        "VECTROS_API_KEY": "${user_config.api_key}"
+        "VECTROS_API_KEY": "${user_config.api_key}",
+        "VECTROS_MCP_INGEST_ROOT": "${user_config.ingest_root}"
       }
     }
   },
@@ -27,9 +28,15 @@
     "api_key": {
       "type": "string",
       "title": "Vectros API key",
-      "description": "Your scoped key (ssk_...). Don't have one? Run `npx -y @vectros-ai/cli bootstrap` to mint a least-privilege key — it requires a one-time developer-portal sign-in (a real human step; there is no unattended provisioning).",
+      "description": "Your scoped key (ssk_...). Don't have one? Run `npx -y @vectros-ai/cli bootstrap --tenant live` to mint a least-privilege key — it requires a one-time developer-portal sign-in (a real human step; there is no unattended provisioning).",
       "sensitive": true,
       "required": true
+    },
+    "ingest_root": {
+      "type": "directory",
+      "title": "Folder for file uploads (optional)",
+      "description": "The one folder your agent may upload local files from. Leave it empty if the agent does not upload files.",
+      "required": false
     }
   },
   "tools": [
@@ -38,6 +45,7 @@
     { "name": "document_ask", "description": "Ask a question grounded against a single document." },
     { "name": "list_schemas", "description": "List the record-schema catalog the credential can see." },
     { "name": "record_query", "description": "Query records by lookup field or list mode." },
+    { "name": "record_aggregate", "description": "Count and aggregate the records a lookup or list would return, exactly or as a stated lower bound." },
     { "name": "record_get", "description": "Fetch one record by id, including its full payload." },
     { "name": "record_batch_get", "description": "Fetch several records by id (1-100) in one call, each with its full payload." },
     { "name": "record_create", "description": "Create a record of a given type; idempotent by externalId." },
@@ -54,7 +62,7 @@
     { "name": "folder_update", "description": "Update a folder's name / description / ownership." },
     { "name": "folder_delete", "description": "Delete a folder." },
     { "name": "current_identity", "description": "Describe the credential: tenant, environment, principal, scope." },
-    { "name": "lookup_principal", "description": "Resolve a user / org / client by your own externalId or a schema lookup field." },
+    { "name": "lookup_principal", "description": "Resolve a user, or an identity entity in a namespace (org, client or one you registered), by your own externalId or a schema lookup field." },
     { "name": "version_history", "description": "Read the audit/version trail for one record or document." },
     { "name": "agent_list", "description": "List the stored agents you can run." },
     { "name": "agent_run", "description": "Run a stored agent on one input, with an optional budget, and return its answer." },

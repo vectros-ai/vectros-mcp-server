@@ -9,12 +9,11 @@ import { createServer, type IncomingMessage, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import pino from 'pino';
 
-import { createRequestServer, handleHostedMcpRequest } from '../../src/hosted.js';
+import { createRequestServer, handleHostedMcpRequest, handlerErrorLevel, type HandleRequestOptions } from '../../src/hosted.js';
 import { VectrosMCPServer } from '../../src/server.js';
-import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import { Server as ProtocolServer, InMemoryTransport } from '@modelcontextprotocol/server';
 import { Writable } from 'node:stream';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 
 const silent = pino({ level: 'silent' });
 
@@ -36,9 +35,12 @@ async function fakeApi(): Promise<{ url: string; seen: Array<{ path: string; aut
 }
 
 /** The host: reads the credential from its own header (here `x-upstream`) and hands the request to the seam. */
-async function fakeHost(apiBaseUrl: string): Promise<{ url: string; close: () => Promise<void> }> {
+async function fakeHost(
+  apiBaseUrl: string,
+  extra: Partial<Pick<HandleRequestOptions, 'identity' | 'tools'>> = {},
+): Promise<{ url: string; close: () => Promise<void> }> {
   const server = createServer((req: IncomingMessage, res) => {
-    void handleHostedMcpRequest(req, res, { credential: String(req.headers['x-upstream'] ?? ''), apiBaseUrl, allowLoopbackBaseUrl: true, logger: silent }).catch((err) => {
+    void handleHostedMcpRequest(req, res, { credential: String(req.headers['x-upstream'] ?? ''), apiBaseUrl, allowLoopbackBaseUrl: true, logger: silent, ...extra }).catch((err) => {
       res.writeHead(500);
       res.end(String(err));
     });
@@ -214,6 +216,48 @@ test('a body the host already parsed is used as given', async () => {
   }
 });
 
+test('a body the host already parsed serves both protocol eras: a client pinned to 2026-07-28 and a 2025-era client', async () => {
+  const api = await fakeApi();
+  const server = createServer((req, res) => {
+    let raw = '';
+    req.on('data', (c) => (raw += c));
+    req.on('end', () => {
+      void handleHostedMcpRequest(req, res, {
+        credential: String(req.headers['x-upstream'] ?? ''),
+        apiBaseUrl: api.url,
+        allowLoopbackBaseUrl: true,
+        logger: silent,
+        parsedBody: raw ? JSON.parse(raw) : undefined,
+      });
+    });
+  });
+  const url = await listen(server);
+  try {
+    const transport = new StreamableHTTPClientTransport(new URL(`${url}/mcp`), { requestInit: { headers: { 'x-upstream': 'pre-read' } } });
+    const client = new Client({ name: 'pre-read', version: '0' }, { versionNegotiation: { mode: { pin: '2026-07-28' } } });
+    await client.connect(transport);
+    assert.equal(transport.protocolVersion, '2026-07-28', 'the modern path answered from the parsed body');
+    const modern = (await client.listTools()).tools.map((t) => t.name).sort();
+    const called = await client.callTool({ name: 'list_schemas', arguments: {} });
+    assert.ok(!called.isError, JSON.stringify(called.content));
+    await client.close();
+
+    const init = await rpc(url, 'pre-read', { ...INIT, params: { ...INIT.params, protocolVersion: '2025-11-25' } });
+    assert.equal(init.status, 200, init.text);
+    const listed = await rpc(url, 'pre-read', { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} });
+    assert.equal(listed.status, 200, listed.text);
+    const payload = listed.text.startsWith('{') ? listed.text : ((listed.text.match(/^data: (.*)$/m) ?? [])[1] ?? '');
+    const legacy = (JSON.parse(payload) as { result: { tools: Array<{ name: string }> } }).result.tools.map((t) => t.name).sort();
+    assert.ok(modern.length > 0);
+    assert.deepEqual(legacy, modern);
+    assert.ok(api.seen.some((s) => s.auth === 'Bearer pre-read'), 'the tool call reached the API under the host credential');
+  } finally {
+    server.closeAllConnections();
+    await new Promise((r) => server.close(() => r(undefined)));
+    await api.close();
+  }
+});
+
 test('a server that cannot be built rejects to the host, with nothing written to the response', async () => {
   const api = await fakeApi();
   let caught: unknown;
@@ -261,7 +305,7 @@ test('a request server\'s base-URL refusal does not offer an environment overrid
 
 // ── lifecycle, credential and transport edge cases ──────────────────────────────────────────────────
 
-/** Count closes of every server and transport until `expected` of each have closed; resolves then. */
+/** Count closes of every server and its protocol server (SDK v2) until `expected` of each have closed; resolves then. */
 function countCloses(expected: number): { done: Promise<void>; counts: { server: number; transport: number }; restore: () => void } {
   const counts = { server: 0, transport: 0 };
   let resolve!: () => void;
@@ -270,18 +314,28 @@ function countCloses(expected: number): { done: Promise<void>; counts: { server:
     if (counts.server >= expected && counts.transport >= expected) resolve();
   };
   const realServer = VectrosMCPServer.prototype.close;
-  const realTransport = StreamableHTTPServerTransport.prototype.close;
+  const realTransport = ProtocolServer.prototype.close;
   VectrosMCPServer.prototype.close = async function (this: VectrosMCPServer) {
     counts.server += 1;
     check();
     return realServer.call(this);
   };
-  StreamableHTTPServerTransport.prototype.close = async function (this: StreamableHTTPServerTransport) {
+  ProtocolServer.prototype.close = async function (this: ProtocolServer) {
     counts.transport += 1;
     check();
     return realTransport.call(this);
   };
-  return { done, counts, restore: () => ((VectrosMCPServer.prototype.close = realServer), (StreamableHTTPServerTransport.prototype.close = realTransport)) };
+  return { done, counts, restore: () => ((VectrosMCPServer.prototype.close = realServer), (ProtocolServer.prototype.close = realTransport)) };
+}
+
+/**
+ * SDK v2: each request's server is closed exactly once by the host's cleanup, and its protocol server
+ * at least once. The v2 handler owns the protocol server's lifecycle too and closes it itself, so the host's
+ * `VectrosMCPServer.close()` is a second, idempotent close of the same protocol server: at least once, never left open.
+ */
+function assertClosed(counts: { server: number; transport: number }, requests: number): void {
+  assert.equal(counts.server, requests, 'each request server closed exactly once');
+  assert.ok(counts.transport >= requests, `each protocol server closed (${counts.transport} closes for ${requests} requests)`);
 }
 
 test('a credential with a newline, a control character or a non-Latin-1 character is refused without naming it', () => {
@@ -346,7 +400,7 @@ test('each request closes its server and its transport exactly once', async () =
     await rpc(host.url, 'b', { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} });
     await spy.done;
     await new Promise((r) => setImmediate(r));
-    assert.deepEqual(spy.counts, { server: 2, transport: 2 });
+    assertClosed(spy.counts, 2);
   } finally {
     spy.restore();
     await host.close();
@@ -370,7 +424,7 @@ test('a client that goes away mid-call, and a response the host already ended, s
     setTimeout(() => ac.abort(), 50);
     await pending;
     await spy.done;
-    assert.deepEqual(spy.counts, { server: 1, transport: 1 });
+    assertClosed(spy.counts, 1);
   } finally {
     spy.restore();
     await host.close();
@@ -388,7 +442,7 @@ test('a client that goes away mid-call, and a response the host already ended, s
   try {
     await rpc(earlyUrl, 'c', INIT);
     await spy2.done;
-    assert.deepEqual(spy2.counts, { server: 1, transport: 1 });
+    assertClosed(spy2.counts, 1);
   } finally {
     spy2.restore();
     await new Promise((r) => early.close(() => r(undefined)));
@@ -591,4 +645,141 @@ test('the package entry point exports createRequestServer and handleHostedMcpReq
   const index = await import('../../src/index.js');
   assert.equal(index.createRequestServer, createRequestServer);
   assert.equal(index.handleHostedMcpRequest, handleHostedMcpRequest);
+});
+
+/** The tools/list and the identity a 2026-07-28 client and a 2025-era client each see on the same URL. */
+async function bothEras(url: string): Promise<{
+  modern: { title?: string; instructions?: string; tools: Array<{ name: string; description?: string; annotations?: unknown }> };
+  legacy: { title?: string; instructions?: string; tools: Array<{ name: string; description?: string; annotations?: unknown }> };
+}> {
+  const transport = new StreamableHTTPClientTransport(new URL(`${url}/mcp`), { requestInit: { headers: { 'x-upstream': 'era-modern' } } });
+  const client = new Client({ name: 'era-test', version: '0' }, { versionNegotiation: { mode: { pin: '2026-07-28' } } });
+  await client.connect(transport);
+  assert.equal(transport.protocolVersion, '2026-07-28', 'the modern path answered');
+  const modern = { title: client.getServerVersion()?.title, instructions: client.getInstructions(), tools: (await client.listTools()).tools };
+  await client.close();
+
+  const sse = (text: string) => JSON.parse(text.startsWith('{') ? text : ((text.match(/^data: (.*)$/m) ?? [])[1] ?? '')) as { result: Record<string, unknown> };
+  const init = await rpc(url, 'era-legacy', { ...INIT, params: { ...INIT.params, protocolVersion: '2025-11-25' } });
+  assert.equal(init.status, 200, init.text);
+  const initResult = sse(init.text).result as { serverInfo: { title?: string }; instructions?: string };
+  const listed = await rpc(url, 'era-legacy', { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} });
+  assert.equal(listed.status, 200, listed.text);
+  const legacy = { title: initResult.serverInfo.title, instructions: initResult.instructions, tools: sse(listed.text).result.tools as typeof modern.tools };
+  return { modern, legacy };
+}
+
+const shapeOf = (tools: Array<{ name: string; description?: string; annotations?: unknown }>) =>
+  tools.map((t) => ({ name: t.name, description: t.description, annotations: t.annotations })).sort((a, b) => a.name.localeCompare(b.name));
+
+test('a connector identity and a tool filter reach both protocol eras identically', async () => {
+  const api = await fakeApi();
+  const host = await fakeHost(api.url, {
+    identity: { connectorName: 'Acme "casework"\u202e', contextName: 'Claims\nEU' },
+    tools: ['list_schemas', 'record_query'],
+  });
+  try {
+    const { modern, legacy } = await bothEras(host.url);
+    const instructions =
+      'Vectros connector "Acme \\"casework\\"" for the context "ClaimsEU". Every tool reads data in that context only, as the signed-in user.';
+    const suffix = ' (Vectros connector "Acme \\"casework\\"", context "ClaimsEU")';
+    for (const [era, seen] of [['modern', modern], ['legacy', legacy]] as const) {
+      assert.equal(seen.title, 'Acme "casework"', `${era}: the title is the connector name`);
+      assert.equal(seen.instructions, instructions, `${era}: instructions`);
+      assert.deepEqual(seen.tools.map((t) => t.name).sort(), ['list_schemas', 'record_query'], `${era}: only the filtered tools`);
+      for (const t of seen.tools) assert.ok(t.description?.endsWith(suffix), `${era}: ${t.name} description carries the identity`);
+    }
+    assert.deepEqual(shapeOf(legacy.tools), shapeOf(modern.tools));
+  } finally {
+    await host.close();
+    await api.close();
+  }
+});
+
+test('without a connector identity the server has no title or instructions and the descriptions are unchanged', async () => {
+  const api = await fakeApi();
+  const host = await fakeHost(api.url);
+  try {
+    const { modern, legacy } = await bothEras(host.url);
+    for (const seen of [modern, legacy]) {
+      assert.equal(seen.title, undefined);
+      assert.equal(seen.instructions, undefined);
+      for (const t of seen.tools) assert.ok(!t.description?.includes('Vectros connector'), t.name);
+    }
+  } finally {
+    await host.close();
+    await api.close();
+  }
+});
+
+test('a connector name with no visible characters is refused before anything is written', async () => {
+  const api = await fakeApi();
+  const host = await fakeHost(api.url, { identity: { connectorName: '\u200b\u200b', contextName: 'Claims' } });
+  try {
+    const r = await rpc(host.url, 'opaque-handle-a', INIT);
+    assert.equal(r.status, 500, 'the host saw the rejection: nothing had been written');
+    assert.match(r.text, /connector name with visible characters/);
+  } finally {
+    await host.close();
+    await api.close();
+  }
+});
+
+test('a client-caused protocol error (answered 4xx) is logged at debug, not dropped and not warn', async () => {
+  const lines: Array<{ level: number; msg: string }> = [];
+  const capture = pino({ level: 'debug' }, { write: (s: string) => { const o = JSON.parse(s); lines.push({ level: o.level, msg: o.msg }); } });
+  const server = createServer((req: IncomingMessage, res) => {
+    void handleHostedMcpRequest(req, res, { credential: 'opaque-handle', apiBaseUrl: 'http://127.0.0.1:1', allowLoopbackBaseUrl: true, logger: capture });
+  });
+  const url = await listen(server);
+  try {
+    const r = await fetch(`${url}/mcp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1 }),
+    });
+    assert.equal(r.status, 400);
+    // The line is written after the response, once the request's server has closed: wait for it, with a deadline.
+    const deadline = Date.now() + 2000;
+    while (!lines.some((l) => l.msg === 'hosted MCP handler reported an error') && Date.now() < deadline) {
+      await new Promise((res) => setTimeout(res, 10));
+    }
+    const reported = lines.filter((l) => l.msg === 'hosted MCP handler reported an error');
+    assert.equal(reported.length, 1, JSON.stringify(lines));
+    assert.equal(reported[0].level, 20, 'debug for a 4xx');
+  } finally {
+    await new Promise<void>((r) => server.close(() => r()));
+  }
+});
+
+test('a handler-reported error is warn when the request was not answered 4xx (a server-side failure)', () => {
+  for (const status of [400, 404, 405, 406, 415, 499]) assert.equal(handlerErrorLevel(status), 'debug', String(status));
+  for (const status of [500, 502, 503, 200, 0]) assert.equal(handlerErrorLevel(status), 'warn', String(status));
+});
+
+test('the instructions say "reads and writes" when any offered tool can write, and "reads" only when none can', async () => {
+  const api = await fakeApi();
+  const identity = { connectorName: 'Acme', contextName: 'Claims' };
+  const READ = 'Vectros connector "Acme" for the context "Claims". Every tool reads data in that context only, as the signed-in user.';
+  const WRITE = 'Vectros connector "Acme" for the context "Claims". Every tool reads and writes data in that context only, as the signed-in user.';
+  try {
+    for (const [label, tools, expected] of [
+      ['read-only filter', ['list_schemas', 'record_query', 'current_identity'], READ],
+      ['the full set', undefined, WRITE],
+      ['a mixed filter', ['list_schemas', 'record_create'], WRITE],
+      ['rag_ask alone (readOnlyHint false)', ['rag_ask'], WRITE],
+    ] as const) {
+      const host = await fakeHost(api.url, { identity, ...(tools ? { tools: [...tools] } : {}) });
+      try {
+        const { modern, legacy } = await bothEras(host.url);
+        assert.equal(modern.instructions, expected, `${label}: modern`);
+        assert.equal(legacy.instructions, expected, `${label}: legacy`);
+        for (const t of modern.tools) assert.ok(t.description?.endsWith(' (Vectros connector "Acme", context "Claims")'), `${label}: suffix unchanged`);
+      } finally {
+        await host.close();
+      }
+    }
+  } finally {
+    await api.close();
+  }
 });

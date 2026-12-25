@@ -4,7 +4,7 @@
  * `VECTROS_API_BASE_URL` flows unchecked into `resolveIdentity`, which sends
  * `Authorization: Bearer ${VECTROS_API_KEY}` to `${baseUrl}/v1/ping` — so an
  * attacker-supplied base URL exfiltrates the operator's API key (commonly a
- * root `sk_*`). Same vector the CLI has via the Cognito bearer.
+ * root `sk_*`).
  *
  * This validates the URL BEFORE the server attaches any credential:
  *   - require `https://` — except `http://` to a loopback host (localhost/
@@ -15,8 +15,7 @@
  *   - a loud, explicit opt-out (`VECTROS_ALLOW_INSECURE_BASE_URL=1`) permits
  *     an arbitrary host for a trusted local proxy, AFTER a warning.
  *
- * Mirrors the same guard in a sibling package's CLI. Kept as a tiny per-package module
- * rather than a new shared workspace dependency. Warnings go to stderr (or an
+ * Warnings go to stderr (or an
  * injected logger) — NEVER stdout (stdio-transport purity).
  */
 

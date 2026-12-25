@@ -81,9 +81,12 @@ export function zodTypeToJsonSchema(schema: z.ZodTypeAny): Record<string, unknow
     };
   }
   if (current instanceof z.ZodObject) {
+    // A strict object refuses unknown keys, and says so to a client that validates first.
+    const strict = (current as unknown as { _def: { catchall?: unknown } })._def.catchall instanceof z.ZodNever;
     return {
       ...base,
       ...zodShapeToJsonSchema((current as z.ZodObject).shape),
+      ...(strict ? { additionalProperties: false } : {}),
     };
   }
   if (current instanceof z.ZodRecord) {

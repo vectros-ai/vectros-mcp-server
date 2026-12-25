@@ -45,7 +45,7 @@ test('dist/index.js loads via CommonJS require()', () => {
   assert.equal(out.hasToolNames, true, 'TOOL_NAMES array exported');
   // Tool count grows as v0.2 tools land — keep in lockstep with
   // src/tools/index.ts ALL_TOOL_FACTORIES.
-  assert.equal(out.toolCount, 26, 'TOOL_NAMES = v0.2 eight + records-I/O tier (4) + tier-2 document_query + tier-3 document_update/delete + folder CRUD (6) + parity sweep (lookup_principal, version_history) + 0.41.0 record_batch_get + 0.43.0 record_batch_write + 0.49.0 agent_list/agent_run/run_get');
+  assert.equal(out.toolCount, 27, 'TOOL_NAMES = v0.2 eight + records-I/O tier (4) + tier-2 document_query + tier-3 document_update/delete + folder CRUD (6) + parity sweep (lookup_principal, version_history) + 0.41.0 record_batch_get + 0.43.0 record_batch_write + 0.49.0 agent_list/agent_run/run_get + 1.0.0 record_aggregate');
   assert.equal(out.hasResourceNames, true, 'RESOURCE_NAMES array exported (v0.2+)');
   assert.equal(out.resourceCount, 2, 'RESOURCE_NAMES has schemas + identity');
   assert.equal(out.hasInvalidApiKeyError, true, 'InvalidApiKeyError class exported');
@@ -97,6 +97,8 @@ test('dist/index.js exposes correct TOOL_NAMES via CJS', () => {
       'agent_list',
       'agent_run',
       'run_get',
+      // 1.0.0 SDK adoption
+      'record_aggregate',
     ].sort(),
   );
 });

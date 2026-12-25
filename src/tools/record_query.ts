@@ -12,17 +12,10 @@
  *   no field      → LIST, choosing one of `type` / `folderId` / `recent`
  *                    (+ optional ownership filters on the first two)
  *
- * `folderId` and `recent` were exposed in 0.17.0. The API has carried both on
- * `GET /v1/records` since long before this tool was written; the launch surface
- * spec simply gave `folderId` to document_query and not to its record sibling,
- * with no rationale recorded anywhere, and the omission was carried forward.
- * API 0.43.0 turned that from cosmetic into load-bearing: folder_delete now
- * refuses a folder still holding records, and the API's own guidance for clearing
- * one names listing records by folder — a call this server could not make, so an
- * agent could be told to empty a folder whose blocking records it had no way to
- * enumerate.
+ * `folderId` is also how an agent finds the records that make folder_delete refuse
+ * a folder that is not empty.
  *
- * Composite lookups (SDK 0.38) are opt-in PER SCHEMA, not a general capability
+ * Composite lookups are opt-in PER SCHEMA, not a general capability
  * this tool adds to any two fields: a schema's `lookupFields` entry must declare
  * `fieldNames: [...]` (in place of a single `fieldName`) naming those exact
  * fields, in that exact declared order, as ONE combined index — `list_schemas`
@@ -40,10 +33,7 @@
  * `sortFrom`/`sortTo` need every value to give a single overall window. A
  * composite field is exact-match only — `from`/`to`/`prefix` have no meaning
  * over several fields at once and are rejected locally.
- * Record lookups ONLY — document/user/entity lookups match a single field and
- * were not extended (verified against the generated SDK types, not the
- * changelog prose: `DocumentLookupRequest`/`IdentityLookupRequest` are
- * byte-identical to 0.37.0).
+ * Record lookups ONLY — document/user/entity lookups match a single field.
  *
  * Lookups route through `lookupRecordsByBody` (POST /v1/records/lookup), NOT the
  * GET variant: the POST body supports equality/composite/range/prefix uniformly,
@@ -62,7 +52,7 @@
  *   • MORE-REMAINS SIGNAL — a non-null `nextCursor` means the page filled and more
  *     records may remain; null means this was the last page. Never a silent cut.
  *
- * SDK 0.23 returns the `{ data, nextCursor }` page envelope for both `listRecords`
+ * The SDK returns the `{ data, nextCursor }` page envelope for both `listRecords`
  * and `lookupRecordsByBody`; we surface it directly (rather than unwrapping to a bare
  * array) so the cursor reaches the agent — matching folder_query / version_history.
  */
@@ -155,7 +145,7 @@ const inputSchema = {
     .optional()
     .describe(
       'Lookup mode: sort direction by the looked-up field. `asc` (default) or `desc` — use `desc` with a range/' +
-        'prefix lookup to get the most-recent / highest values first (e.g. latest-N). Ignored in list mode.',
+        'prefix lookup to get the most-recent / highest values first (e.g. latest-N). Refused without `field`: a list has no order to choose.',
     ),
   // List-mode args:
   folderId: z
@@ -253,12 +243,13 @@ const recordQuery: ToolFactory = ({ client, log }) => ({
         to !== undefined ||
         prefix !== undefined ||
         sortFrom !== undefined ||
-        sortTo !== undefined)
+        sortTo !== undefined ||
+        args.order !== undefined)
     ) {
       return toolError(
         'record_query',
         new Error(
-          "'value'/'values'/'from'/'to'/'prefix'/'sortFrom'/'sortTo' require 'field' — without it, list " +
+          "'value'/'values'/'from'/'to'/'prefix'/'sortFrom'/'sortTo'/'order' require 'field' — without it, list " +
             "mode runs and silently ignores them. Pass 'field' to run a lookup, or drop these to list by type.",
         ),
       );
@@ -421,13 +412,13 @@ const recordQuery: ToolFactory = ({ client, log }) => ({
         );
       } else {
         // List mode — by type, by folder, or the account-wide recent feed.
-        // `recent` is a STRING query param on the wire ('true'), not a boolean; send the
+        // `recent` travels as the text 'true'; some SDK versions type it as a string, others as a boolean. Send the
         // key only when the agent asked for it so an unset value never reaches the API
         // as the literal 'false' (which the endpoint would read as mode-selecting).
         page = await client.records.listRecords({
           type,
           folderId,
-          ...(recent ? { recent: 'true' } : {}),
+          ...(recent ? { recent: 'true' as never } : {}),
           userId: args.userId as string | undefined,
           scope: args.scope as string | undefined,
           startFrom,

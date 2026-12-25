@@ -8,7 +8,7 @@
  */
 import type { ZodRawShape } from 'zod';
 import type { VectrosClient } from '@vectros-ai/sdk';
-import type { ToolAnnotations } from '@modelcontextprotocol/sdk/types.js';
+import type { ToolAnnotations } from '@modelcontextprotocol/server';
 import type { Logger } from '../log.js';
 
 /**
@@ -18,24 +18,11 @@ import type { Logger } from '../log.js';
  * MUST stay in lockstep with `ALL_TOOL_FACTORIES` in `./index.ts` —
  * every name here needs a factory there, and vice versa. The server
  * iterates this list at construction; an unimplemented name throws.
- *
- * v0.1:                       hybrid_search, record_query, rag_ask, document_ask
- * v0.2:                       list_schemas, document_get, current_identity, document_ingest
- * launch data-plane I/O:      record_get, record_create, record_update, record_delete (tier 1);
- *                             document_query (tier 2);
- *                             document_update, document_delete, folder_query,
- *                             folder_create, folder_update, folder_delete (tier 3)
- * parity sweep:               lookup_principal (identity resolution for the
- *                             ownership filters), version_history (record/document
- *                             audit trail)
- * 0.41.0 SDK adoption:        record_batch_get (POST /v1/records/batch-get, live since 0.41.0)
- * 0.43.0 SDK adoption:        record_batch_write (POST /v1/records/batch, live since 0.43.0)
- * 0.49.0 SDK adoption:        agent_list, agent_run, run_get (stored agents: GET /v1/agents,
- *                             POST /v1/runs, GET /v1/runs/{id})
  */
 export const TOOL_NAMES = [
   'hybrid_search',
   'record_query',
+  'record_aggregate',
   'record_get',
   'record_batch_get',
   'record_create',
@@ -136,17 +123,23 @@ export interface ToolFactoryContext {
    * Only `document_ingest` uses this — to reject `filePath` mode on
    * HTTP transport (remote MCP server can't touch the caller's
    * local filesystem).
-   * Undefined treated as 'stdio' (the v0.1 default).
+   * Undefined treated as 'stdio' (the default).
    */
   transport?: 'stdio' | 'http';
   /**
    * Filesystem root that `document_ingest`'s stdio `filePath` mode is
    * jailed to. A model-supplied path is canonicalized and must
    * resolve INSIDE this root; traversal / absolute-escape / symlink-escape
-   * are rejected. Defaults to `VECTROS_MCP_INGEST_ROOT ?? process.cwd()`.
+   * are rejected. Defaults to `VECTROS_MCP_INGEST_ROOT`, else the working
+   * directory unless that is a file system root or is or contains the home directory.
    * Only `document_ingest` reads it.
    */
   ingestRoot?: string;
+  /**
+   * Extra headers for an API call a tool makes with `fetch` rather than through `client` (which adds them itself):
+   * the running tool's name, when the host asked for it. Never sent to a host other than the Vectros API.
+   */
+  apiHeaders?: () => Record<string, string>;
 }
 
 export type ToolFactory = (ctx: ToolFactoryContext) => ToolDefinition;

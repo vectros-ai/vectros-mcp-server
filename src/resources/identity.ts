@@ -19,14 +19,14 @@ const identityResource: ResourceFactory = ({ log, apiKey, environment }) => ({
   description:
     'The tenant + principal scope the MCP server is authenticated as. Returns the same payload as the ' +
     '`current_identity` tool: status, tenantId, environment, principalType, principalKeyId, principalLabel, ' +
-    '(for scoped credentials) allowedActions + dataScope ({ userId, scopes[] }). Note: this does not ' +
+    'allowedActions (scoped_key only), dataScope ({ userId, scopes[] }; scoped_key only, when bound to an owner), tokenExpiresAt ' +
+    '(token only) and apiVersion. Note: this does not ' +
     'include granted_capabilities (member-lifecycle / forensic-read / context-directory-read / ' +
-    'delegate-mint, as of API 0.40.0, joined by delegate-principal-stamp in 0.42.0, trigger-control-plane-grant in 0.44.0, public-publish and script-egress-declare in 0.50.0, and write-policy-declare in 0.51.0) — a separate ' +
+    'delegate-mint / delegate-principal-stamp / trigger-control-plane-grant / public-publish / script-egress-declare / write-policy-declare / mcp-connect) — a separate ' +
     'reach dimension a scope clause can carry that /v1/ping ' +
     'does not report, so allowedActions+dataScope may understate a credential\'s true reach. Also ' +
     'reports mcpServerVersion and sdkVersion (this build\'s own version and the bundled @vectros-ai/sdk ' +
-    'version). The /v1/ping backing call returns these fields; the version fields are always ' +
-    'client-derived.',
+    'version), which come from this server and not from the API.',
   mimeType: 'application/json',
   read: async (): Promise<string> => {
     const identity = await resolveIdentity({ log, apiKey, environment });

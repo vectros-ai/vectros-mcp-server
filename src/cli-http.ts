@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 /**
- * HTTP CLI entry (v0.2+) — sibling to cli.ts. Starts the MCP server
+ * HTTP CLI entry — sibling to cli.ts. Starts the MCP server
  * with Streamable HTTP transport instead of stdio.
  *
- * Run as: `vectros-mcp-server-http` or `npx -y @vectros-ai/mcp-server vectros-mcp-server-http`.
+ * Run as: `vectros-mcp-server-http` or `npx -y -p @vectros-ai/mcp-server vectros-mcp-server-http`.
  *
  * Env vars (additions to the stdio set — see cli.ts for the rest, including
  * VECTROS_API_KEY / VECTROS_KEYRING_ALIAS key resolution, which is identical here):
@@ -39,7 +39,7 @@
  * logic extracted into sibling files. helpers in parse-tools-env.ts are
  * unit-testable directly.
  */
-import { VectrosMCPServer } from './server.js';
+import { VectrosMCPServer, createPerRequestServer } from './server.js';
 import { startHttpTransport, shouldRefuseInsecureBind } from './transport/http.js';
 import { createLogger } from './log.js';
 import type { ToolName } from './tools/index.js';
@@ -145,7 +145,7 @@ async function main(): Promise<void> {
 
   // See cli.ts for the full account of why this is registered AFTER a
   // successful startHttpTransport() and not before — a deliberate design
-  // constraint (registering early was tried twice and reverted both times), and why the seemingly-simpler "register early, make
+  // constraint, and why the seemingly-simpler "register early, make
   // shutdown() exitCode-safe" alternative doesn't work (the /v1/ping fetch
   // startHttpTransport awaits internally has no timeout/abort, so that
   // alternative trades this exact crash for a possible silent hang).
@@ -153,6 +153,10 @@ async function main(): Promise<void> {
   try {
     handle = await startHttpTransport({
       mcpServer: server,
+      // Each request gets its own server (SDK v2 createMcpHandler); the credential is checked once.
+      createServer: () =>
+        createPerRequestServer({ apiKey, tools, apiBaseUrl, logger: log, validateOnStart: false, transport: 'http' }),
+      validateOnStart,
       log,
       port,
       host,

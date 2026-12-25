@@ -1,7 +1,6 @@
 /**
  * record_batch_get — fetch several structured records by id in one call.
- * Wraps `client.records.batchGetRecords()` (0.41.0: previously a `501` stub,
- * now live).
+ * Wraps `client.records.batchGetRecords()`.
  *
  * Complements record_get: use record_get for a single id (or an
  * externalId+type lookup), and record_batch_get when you already hold
