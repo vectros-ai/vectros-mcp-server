@@ -55,16 +55,21 @@ jobs:
         run: .github/mcpb-packer/node_modules/.bin/mcpb pack mcpb vectros.mcpb
 
       # The bundle's launcher runs exactly this version from npm, so a release attached before npm has
-      # it would give every new install an extension that cannot start.
-      - name: Check the pinned server version is on npm
+      # it would give every new install an extension that cannot start. npm can take a few minutes to
+      # show a version that was just published, so wait for it.
+      - name: Wait for the pinned server version on npm
         env:
           V: ${{ steps.ver.outputs.version }}
         run: |
-          published="$(npm view "@vectros-ai/mcp-server@$V" version --registry https://registry.npmjs.org || true)"
-          if [ "$published" != "$V" ]; then
-            echo "@vectros-ai/mcp-server@$V is not on npm: the .mcpb pinned to it could not start. Publish it first." >&2
-            exit 1
-          fi
+          for i in $(seq 1 30); do
+            published="$(npm view "@vectros-ai/mcp-server@$V" version --registry https://registry.npmjs.org 2>/dev/null || true)"
+            if [ "$published" = "$V" ]; then
+              echo "@vectros-ai/mcp-server@$V is on npm"; exit 0
+            fi
+            echo "waiting for @vectros-ai/mcp-server@$V on npm ($i/30)"; sleep 10
+          done
+          echo "@vectros-ai/mcp-server@$V is not on npm: the .mcpb pinned to it could not start. Publish it first." >&2
+          exit 1
 
       - name: Create or update the GitHub Release
         env:
@@ -77,5 +82,5 @@ jobs:
             gh release create "v$V" vectros.mcpb \
               --target main \
               --title "v$V" \
-              --notes "Vectros MCP server v$V — Claude Desktop one-click install. Download vectros.mcpb and open it in Claude Desktop (Settings → Extensions), then add your Vectros API key (or run \`npx -y @vectros-ai/cli bootstrap --tenant live\`)."
+              --notes "Vectros MCP server v$V — Claude Desktop one-click install. Download vectros.mcpb and open it in Claude Desktop (Settings → Extensions), then add your Vectros API key (to get one, run \`npx -y @vectros-ai/cli bootstrap --tenant live --no-merge\`, then \`npx -y @vectros-ai/cli keyring show --format raw\`)."
           fi

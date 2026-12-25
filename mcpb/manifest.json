@@ -2,9 +2,9 @@
   "manifest_version": "0.3",
   "name": "vectros",
   "display_name": "Vectros — Memory for Agents",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Backend-as-a-service for AI products, over MCP: records, documents, search and grounded answers.",
-  "long_description": "Vectros is a backend-as-a-service built for AI products: a typed database, document ingestion, hybrid search, secure inference and serverless functions, behind one API. Every caller, whether a person, an agent or your own code, gets exactly the access you define, walled off from every other customer. This extension connects Claude Desktop to your Vectros tenant through 27 data-plane tools (typed records, documents, hybrid search, citation-grounded RAG, and running your stored agents). The server itself makes no call to the web and scrapes nothing; a stored agent you run can search the web when its definition lists web_search, and fetch a page when it lists web_fetch and your tenant's owner has switched that on.\n\nYou provide a least-privilege scoped key (ssk_...). Don't have one yet? Run `npx -y @vectros-ai/cli bootstrap --tenant live` — it mints a scoped key and an AccessProfile for you (a one-time developer-portal sign-in is required).",
+  "long_description": "Vectros is a backend-as-a-service built for AI products: a typed database, document ingestion, hybrid search, secure inference and serverless functions, behind one API. Every caller, whether a person, an agent or your own code, gets exactly the access you define, walled off from every other customer. This extension connects Claude Desktop to your Vectros tenant through 27 data-plane tools (typed records, documents, hybrid search, citation-grounded RAG, and running your stored agents). The server itself makes no call to the web and scrapes nothing; a stored agent you run can search the web when its definition lists web_search, and fetch a page when it lists web_fetch and your tenant's owner has switched that on.\n\nYou provide a least-privilege scoped key (ssk_...). Don't have one yet? Run `npx -y @vectros-ai/cli bootstrap --tenant live --no-merge` — it mints a scoped key and an AccessProfile for you (a one-time developer-portal sign-in is required).",
   "author": {
     "name": "Vectros",
     "url": "https://vectros.ai"
@@ -28,7 +28,7 @@
     "api_key": {
       "type": "string",
       "title": "Vectros API key",
-      "description": "Your scoped key (ssk_...). Don't have one? Run `npx -y @vectros-ai/cli bootstrap --tenant live` to mint a least-privilege key — it requires a one-time developer-portal sign-in (a real human step; there is no unattended provisioning).",
+      "description": "Your scoped key (ssk_...). Don't have one? Run `npx -y @vectros-ai/cli bootstrap --tenant live --no-merge` to mint a least-privilege key — it requires a one-time developer-portal sign-in (a real human step; there is no unattended provisioning). Then print it with `npx -y @vectros-ai/cli keyring show --format raw`.",
       "sensitive": true,
       "required": true
     },

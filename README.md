@@ -8,7 +8,7 @@
 [![Claude Desktop Extension](https://img.shields.io/badge/Claude_Desktop-Add_Extension-D97757)](https://github.com/vectros-ai/vectros-mcp-server/releases/latest/download/vectros.mcpb)
 
 > One-click badges install the **server entry** in your client. You still supply
-> a key — run `npx -y @vectros-ai/cli bootstrap --tenant live` (recommended) or paste your
+> a key — install the CLI globally and run `vectros bootstrap --tenant live` (recommended), or paste your
 > `ssk_...`. See [Connect from your client](#connect-from-your-client) and the
 > [limits](#limits).
 
@@ -40,8 +40,11 @@ bound to a narrowed AccessProfile, optionally scaffolds a use-case data
 model, and safe-merges the `vectros` server into your MCP client config —
 no root key, and no hand-editing JSON:
 
+Install the CLI globally first. The server reads your key through it every time it starts, so a one-off `npx` run isn't enough.
+
 ```bash
-npx -y @vectros-ai/cli bootstrap --tenant live
+npm install -g @vectros-ai/cli
+vectros bootstrap --tenant live
 ```
 
 You pick what to set up (a blank read-only credential, or a **blueprint**
@@ -52,7 +55,7 @@ developer portal. The command then:
 - creates the matching AccessProfile — **data-plane only**; the command
   refuses to provision control-plane scope (keys / profiles / billing / …),
 - backs up and merges the entry into `claude_desktop_config.json` (Claude
-  Desktop, Cursor, Cline). For **Claude Code**, add `--client code`: it merges
+  Desktop). For **Claude Code**, add `--client code`: it merges
   the project `.mcp.json` and prints the equivalent `claude mcp add` command.
 
 Restart your MCP client and you're done. It's idempotent (re-run any time);
@@ -77,7 +80,7 @@ For scripted / agent use, set the sign-in token in the environment and skip
 the prompts:
 
 ```bash
-VECTROS_BOOTSTRAP_TOKEN=… npx -y @vectros-ai/cli bootstrap --tenant live \
+VECTROS_BOOTSTRAP_TOKEN=… vectros bootstrap --tenant live \
   --blueprint task-management --yes
 ```
 
@@ -95,8 +98,10 @@ Prefer to wire it up by hand? See **Configure manually** below.
 | **Smithery** | `npx -y @smithery/cli install @vectros-ai/mcp-server` | — |
 | **Codex** | — | TOML snippet (below) |
 
-The fastest path on **every** client is `npx -y @vectros-ai/cli bootstrap --tenant live` — it
-mints a scoped key and writes the config for you. The one-click buttons install
+For Claude Desktop and Claude Code, the fastest path is `vectros bootstrap --tenant live`: it
+mints a scoped key and writes the config for you. For any other client, run
+`vectros bootstrap --tenant live --no-merge`, print the key with `vectros keyring show --format raw`,
+then add the snippet for that client. The one-click buttons install
 the server entry; you then supply the key (bootstrap, or paste your `ssk_...`).
 
 **Codex** (`~/.codex/config.toml`):
@@ -426,7 +431,7 @@ radius is whatever the profile allows, not the whole tenant. The
 server emits a `warn` log line on startup when you pass a wildcard
 `sk_*` for exactly this reason.
 
-**The easiest way to get one is `npx -y @vectros-ai/cli bootstrap --tenant live` (above)**
+**The easiest way to get one is `vectros bootstrap --tenant live` (above)**
 — it mints a least-privilege `ssk_*` and an AccessProfile for you, no root
 key required. To do it by hand instead: mint a scoped key from the developer
 portal under **Keys → Create scoped key**, bind it to a read-only AccessProfile
@@ -497,8 +502,8 @@ running as — `vectros keyring doctor` (CLI 0.10.0+) shows the same view.
 ## Startup credential validation
 
 Before the first tool call, the server runs a `GET /v1/ping` check
-against your credential. Bad keys fail at startup with a clear
-error instead of opaquely 401'ing mid-conversation. Set
+against your credential. A bad key fails at startup with a clear
+error, not in the middle of a conversation. Set
 `VECTROS_MCP_SKIP_PING_VALIDATION=1` to disable.
 
 ## HTTP transport

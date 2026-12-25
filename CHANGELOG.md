@@ -3,6 +3,16 @@
 All notable changes to `@vectros-ai/mcp-server` are documented here.
 This project adheres to [Semantic Versioning](https://semver.org).
 
+## 1.0.1 — 2026-12-26
+
+### Documentation
+
+- **Quick start: install the CLI globally first.** The server reads your key through it every time it starts, so a one-off `npx` run
+  isn't enough.
+- **How to get a key to paste.** `bootstrap --no-merge` stores a key without showing it or changing a client's config;
+  `keyring show --format raw` prints it.
+- **`bootstrap` sets up Claude Desktop and Claude Code.** For any other client, add that client's snippet.
+
 ## 1.0.0 — 2026-12-24
 
 ### Breaking changes

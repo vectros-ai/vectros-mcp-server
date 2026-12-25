@@ -4,8 +4,9 @@
 # Local stdio server: Smithery's guided install writes a client config that runs
 # the published package via `npx`. It does NOT provision a credential — the user
 # supplies a scoped key (ssk_...). The easiest way to get one is
-# `npx -y @vectros-ai/cli bootstrap --tenant live`, which mints a least-privilege key after a
-# one-time developer-portal sign-in (a real human step).
+# `npx -y @vectros-ai/cli bootstrap --tenant live --no-merge`, which mints a least-privilege key after a
+# one-time developer-portal sign-in (a real human step). Then print it with
+# `npx -y @vectros-ai/cli keyring show --format raw`.
 startCommand:
   type: stdio
   configSchema:
@@ -18,8 +19,9 @@ startCommand:
         title: Vectros API key
         description: >-
           Your scoped Vectros key (ssk_...). Don't have one? Run
-          `npx -y @vectros-ai/cli bootstrap --tenant live` to mint a least-privilege key
-          (requires a one-time developer-portal sign-in).
+          `npx -y @vectros-ai/cli bootstrap --tenant live --no-merge` to mint a least-privilege key
+          (requires a one-time developer-portal sign-in), then print it with
+          `npx -y @vectros-ai/cli keyring show --format raw`.
       apiBaseUrl:
         type: string
         title: API base URL (optional)
@@ -35,7 +37,7 @@ startCommand:
   commandFunction: |-
     (config) => ({
       command: 'npx',
-      args: ['-y', '@vectros-ai/mcp-server@1.0.0'],
+      args: ['-y', '@vectros-ai/mcp-server@1.0.1'],
       env: {
         VECTROS_API_KEY: config.vectrosApiKey,
         ...(config.apiBaseUrl ? { VECTROS_API_BASE_URL: config.apiBaseUrl } : {}),
