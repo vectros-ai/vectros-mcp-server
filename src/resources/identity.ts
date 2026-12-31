@@ -30,7 +30,7 @@ const identityResource: ResourceFactory = ({ log, apiKey, environment }) => ({
   mimeType: 'application/json',
   read: async (): Promise<string> => {
     const identity = await resolveIdentity({ log, apiKey, environment });
-    return JSON.stringify(identity, null, 2);
+    return JSON.stringify(identity);
   },
 });
 

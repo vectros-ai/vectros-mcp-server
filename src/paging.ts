@@ -17,6 +17,21 @@ export interface Page<T> {
   data?: T[] | undefined;
   /** Opaque cursor for the next page; null/absent when no more pages remain. Treat as opaque. */
   nextCursor?: (string | null) | undefined;
+  /** True when the answer may lack items the caller can read; absent otherwise. */
+  incompleteResults?: (boolean | null) | undefined;
+  /** Why items may be missing. */
+  incompleteReasons?: (string[] | null) | undefined;
+}
+
+/**
+ * The part of a page that says it may be incomplete, to be passed on beside the items; empty for a complete page. An SDK whose types
+ * do not name these fields still returns them.
+ */
+export function incompleteNotice(page: Pick<Page<unknown>, 'incompleteResults' | 'incompleteReasons'>): Record<string, unknown> {
+  return {
+    ...(page.incompleteResults ? { incompleteResults: true } : {}),
+    ...(page.incompleteReasons?.length ? { incompleteReasons: page.incompleteReasons } : {}),
+  };
 }
 
 /** Unwrap a single page to its items — the agent-facing bare array. */
@@ -89,4 +104,23 @@ export async function drainPages<T>(
     startFrom = next;
   }
   return all;
+}
+
+/**
+ * Drain every page, and keep what the pages said about being incomplete. The answer is the plain array when every page was complete;
+ * otherwise the array under `data`, beside the notice, which stays when ANY page carried it.
+ */
+export async function drainAnswer<T>(
+  fetchPage: (startFrom?: string) => Promise<Page<T>>,
+): Promise<T[] | ({ data: T[] } & Record<string, unknown>)> {
+  let incompleteResults = false;
+  const reasons = new Set<string>();
+  const data = await drainPages<T>(async (startFrom) => {
+    const page = await fetchPage(startFrom);
+    if (page.incompleteResults) incompleteResults = true;
+    for (const reason of page.incompleteReasons ?? []) reasons.add(reason);
+    return page;
+  });
+  const notice = incompleteNotice({ incompleteResults, incompleteReasons: [...reasons] });
+  return Object.keys(notice).length > 0 ? { data, ...notice } : data;
 }

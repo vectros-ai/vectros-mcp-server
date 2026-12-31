@@ -3,6 +3,47 @@
 All notable changes to `@vectros-ai/mcp-server` are documented here.
 This project adheres to [Semantic Versioning](https://semver.org).
 
+## 1.1.0 — 2026-12-30
+
+### Added
+
+- **Tool answers say when they may be incomplete.** When a person has more memberships than one request reads, the tools that
+  list, look up, batch-read or search data, and `rag_ask`, pass on `incompleteResults` and `incompleteReasons` from the API.
+  `list_schemas` and `vectros://schemas` then answer `{ data, incompleteResults, incompleteReasons }` instead of an array.
+  The `record_batch_write` description names the new refusal `MEMBERSHIP_LIMIT_REACHED`.
+- **`document_ingest` takes `ocr`** (`on` or `off`, for a file). **Pass `off` to avoid a new charge:** with API 1.1.0, scanned
+  pages and images of a new indexed document are read by default, at 0.5 credits for each page read, unless the document type sets
+  `ocr: off`. Needs a Vectros API that has OCR (1.1.0 or later).
+
+### Changed
+
+- **`list_schemas` and `vectros://schemas` return a short index of your types:** descriptions, field names, field types and
+  lookup fields. Pass `recordType` to `list_schemas` for the full definition of one type.
+  If you parse the answer: in the index, `fields` is an object of names and types, and `lookupFields` a list of names.
+- **All tools and resources return JSON without indentation.** The content is otherwise the same, apart from the shorter index above.
+  `hybrid_search` can return more results before it cuts its answer.
+- The tool descriptions name `claude-sonnet-5-6`.
+- The `agent_run` description says that `maxInferenceCents` is not accepted for an agent that runs on your own model provider, and that
+  the provider bills the model calls of such a run.
+- `hybrid_search` passes on the API's own `hasMore`, which says whether another page has results. It is also true
+  when the tool shortened a large result (`truncated: true`) and the rest can be reached with `offset`.
+- The descriptions of `hybrid_search` and `rag_ask` say that `requireComplete` refuses every answer that would carry
+  `incompleteResults: true`.
+- The description of `document_ingest` says when scans and images are read with OCR, and what that costs. The description of
+  `document_get` names the outcome when OCR finds no text.
+- The descriptions of `hybrid_search` and `rag_ask` say that a text bound works in keyword search only, and that of
+  `record_batch_write` names the error `namespace_registration_unreadable`.
+- **Hosted servers (`createRequestServer`, `handleHostedMcpRequest`): log lines carry no caller data.** Of a line's fields, the logger gets only
+  the tool's name, the status code and the error's class.
+- **Built on SDK 1.1.0.**
+- **`record_query` and `document_query` refuse filters that a lookup would ignore.** With `field`, that is `userId` and `scope`, and
+  in `document_query` also `folderId`. Before, they were dropped without notice.
+
+### Documentation
+
+- **How to sign in before `bootstrap`.** The README and the desktop extension name `vectros login`. The README no longer asks for
+  a token from the developer portal.
+
 ## 1.0.1 — 2026-12-26
 
 ### Documentation

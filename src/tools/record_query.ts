@@ -59,8 +59,8 @@
 import { z } from 'zod';
 import type { Vectros } from '@vectros-ai/sdk';
 import type { ToolFactory, ToolResult } from './types.js';
-import { toolError } from './errors.js';
-import { pageItems, type Page } from '../paging.js';
+import { refuseListFiltersOnLookup, toolError } from './errors.js';
+import { incompleteNotice, pageItems, type Page } from '../paging.js';
 
 const MCP_DEFAULT_LIMIT = 3;
 const MCP_MAX_LIMIT = 100;
@@ -83,7 +83,7 @@ const inputSchema = {
       'Lookup mode: name of the lookup-indexed field to query by. `externalId` is always queryable — ' +
         'e.g. `{type:"control", field:"externalId", value:"ctrl-scoped-key"}` finds the record you created ' +
         'under that externalId. (record_get / record_update also accept externalId directly.) For a ' +
-        "SCHEMA-declared composite lookup — check list_schemas' lookupFields for a fieldNames entry, not " +
+        "SCHEMA-declared composite lookup — an entry with a comma in list_schemas' lookupFields, not " +
         'any two fields you pick — give those field names comma-joined in the declared order (e.g. ' +
         '"status,area"). Use `values` to match on several of those fields at once, or `value` to match ' +
         'on just the FIRST field named (equivalent to a one-element `values`); range/prefix are not valid ' +
@@ -104,7 +104,7 @@ const inputSchema = {
     .optional()
     .describe(
       'Lookup mode (composite equality): only valid against a lookup the SCHEMA declares over several ' +
-        'fields together (a fieldNames entry in list_schemas — you cannot combine two ordinary ' +
+        'fields together (an entry with a comma in list_schemas\' lookupFields — you cannot combine two ordinary ' +
         'single-field lookups this way). One value per field, in the order the schema declares them ' +
         '(e.g. field="status,area", values=["open","billing"]). Mutually exclusive with `value`; a ' +
         'single-element array is exactly `value` written uniformly. Supplying FEWER values than the ' +
@@ -202,8 +202,8 @@ const recordQuery: ToolFactory = ({ client, log }) => ({
     '(exact, composite — one value per field; a single-element array is the same as `value`), `from`+`to` ' +
     '(range), or `prefix`. `values` with more than one entry, or a comma-joined `field`, ONLY works for a ' +
     "lookup the schema itself declared over several fields together — check list_schemas' lookupFields for " +
-    'a fieldNames entry, then pass those field names comma-joined as `field`; `from`/`to`/`prefix` are not ' +
-    'valid there. Works on sensitive fields too. Optionally narrow an exact match to a window with ' +
+    'an entry with a comma, then pass that entry as `field`; `from`/`to`/`prefix` are not ' +
+    'valid there, and elsewhere need a lookup with `rangeEnabled` (`list_schemas` with `recordType` shows it). Works on sensitive fields too. Optionally narrow an exact match to a window with ' +
     '`sortFrom`/`sortTo`.\n' +
     '  • List: omit `field`, then choose ONE of `type` (every record of a type), `folderId` (every record ' +
     'filed in a folder, any type — combine with `type` for one type within one folder), or `recent` (the ' +
@@ -270,6 +270,10 @@ const recordQuery: ToolFactory = ({ client, log }) => ({
             'lookup runs within one `type` and would ignore them. Drop `field` to list, or drop these to look up.',
         ),
       );
+    }
+    if (field) {
+      const refused = refuseListFiltersOnLookup('record_query', args, ['userId', 'scope']);
+      if (refused) return refused;
     }
     if (field && !type) {
       return toolError(
@@ -439,7 +443,7 @@ const recordQuery: ToolFactory = ({ client, log }) => ({
       const records = pageItems(page);
       const nextCursor = page.nextCursor ?? null;
       return {
-        content: [{ type: 'text', text: JSON.stringify({ data: records, nextCursor }, null, 2) }],
+        content: [{ type: 'text', text: JSON.stringify({ data: records, nextCursor, ...incompleteNotice(page) }) }],
       };
     } catch (err) {
       log.warn({ tool: 'record_query', err: String(err) }, 'record_query failed');

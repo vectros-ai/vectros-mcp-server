@@ -47,7 +47,7 @@
 import { z } from 'zod';
 import type { ToolFactory, ToolResult } from './types.js';
 import { toolError } from './errors.js';
-import { pageItems, type Page } from '../paging.js';
+import { incompleteNotice, pageItems, type Page } from '../paging.js';
 
 const MCP_DEFAULT_LIMIT = 10;
 const MCP_MAX_LIMIT = 100;
@@ -215,7 +215,7 @@ const lookupPrincipal: ToolFactory = ({ client, log }) => ({
 
       const principals = pageItems(page);
       const nextCursor = page.nextCursor ?? null;
-      return { content: [{ type: 'text', text: JSON.stringify({ data: principals, nextCursor }, null, 2) }] };
+      return { content: [{ type: 'text', text: JSON.stringify({ data: principals, nextCursor, ...incompleteNotice(page) }) }] };
     } catch (err) {
       log.warn({ tool: 'lookup_principal', kind, contextId, err: String(err) }, 'lookup_principal failed');
       return toolError('lookup_principal', err);

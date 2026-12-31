@@ -22,6 +22,7 @@
 import { z } from 'zod';
 import type { Vectros } from '@vectros-ai/sdk';
 import type { ToolFactory, ToolResult } from './types.js';
+import { incompleteNotice, type Page } from '../paging.js';
 import { toolError } from './errors.js';
 
 const MCP_DEFAULT_LIMIT = 10;
@@ -90,7 +91,7 @@ const agentList: ToolFactory = ({ client, log }) => ({
       const data = (page.data ?? []).map(toAgentSummary);
       const nextCursor = page.nextCursor ?? null;
       log.debug({ tool: 'agent_list', limit, returned: data.length }, 'agent_list ok');
-      return { content: [{ type: 'text', text: JSON.stringify({ data, nextCursor }, null, 2) }] };
+      return { content: [{ type: 'text', text: JSON.stringify({ data, nextCursor, ...incompleteNotice(page as Page<unknown>) }) }] };
     } catch (err) {
       log.warn({ tool: 'agent_list', err: String(err) }, 'agent_list failed');
       return toolError('agent_list', err);

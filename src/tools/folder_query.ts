@@ -21,7 +21,7 @@ import { z } from 'zod';
 import type { Vectros } from '@vectros-ai/sdk';
 import type { ToolFactory, ToolResult } from './types.js';
 import { toolError } from './errors.js';
-import { pageItems } from '../paging.js';
+import { incompleteNotice, pageItems, type Page } from '../paging.js';
 
 const MCP_DEFAULT_LIMIT = 10;
 const MCP_MAX_LIMIT = 100;
@@ -77,7 +77,7 @@ const folderQuery: ToolFactory = ({ client, log }) => ({
       if (id) {
         const folder = await client.folders.getFolder({ id });
         log.debug({ tool: 'folder_query', mode: 'get', id }, 'folder_query get ok');
-        return { content: [{ type: 'text', text: JSON.stringify(folder, null, 2) }] };
+        return { content: [{ type: 'text', text: JSON.stringify(folder) }] };
       }
       const limit = (args.limit as number | undefined) ?? MCP_DEFAULT_LIMIT;
       const page = await client.folders.listFolders({
@@ -90,7 +90,7 @@ const folderQuery: ToolFactory = ({ client, log }) => ({
       const folders: Vectros.FolderResponse[] = pageItems(page);
       const nextCursor = page.nextCursor ?? null;
       log.debug({ tool: 'folder_query', mode: 'list', limit, returned: folders.length }, 'folder_query list ok');
-      return { content: [{ type: 'text', text: JSON.stringify({ data: folders, nextCursor }, null, 2) }] };
+      return { content: [{ type: 'text', text: JSON.stringify({ data: folders, nextCursor, ...incompleteNotice(page as Page<unknown>) }) }] };
     } catch (err) {
       log.warn({ tool: 'folder_query', err: String(err) }, 'folder_query failed');
       return toolError('folder_query', err);

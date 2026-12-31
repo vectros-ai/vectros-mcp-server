@@ -136,3 +136,20 @@ export function toolError(toolName: string, err: unknown, docPointer?: string): 
     ],
   };
 }
+
+/**
+ * Refuses a lookup that also carries filters of the list mode, naming the ones that were given; undefined when there are none. A
+ * lookup does not apply them: without this, the agent would take its result for the filtered one. An empty value counts as not given,
+ * because models often fill optional arguments with one, and it filters nothing.
+ */
+export function refuseListFiltersOnLookup(tool: string, args: Record<string, unknown>, filters: readonly string[]): ToolResult | undefined {
+  const given = filters.filter((name) => args[name] !== undefined && args[name] !== '');
+  if (given.length === 0) return undefined;
+  return toolError(
+    tool,
+    new Error(
+      `These filters apply to a list, not to a lookup ('field'), which would ignore them: ${given.join(', ')}. ` +
+        'Drop `field` to list, or drop these to look up.',
+    ),
+  );
+}

@@ -1,6 +1,6 @@
 {
   "name": "@vectros-ai/mcp-server",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "mcpName": "io.github.vectros-ai/mcp-server",
   "description": "MCP server exposing Vectros hybrid search, structured records, and RAG/document-ask to MCP-aware desktop agents (Claude Desktop, Cursor, Code, Cline, Continue, VS Code).",
   "license": "Apache-2.0",
@@ -60,7 +60,7 @@
     "@eslint/js": "^9.39.4",
     "@modelcontextprotocol/client": "^2.5.0",
     "@types/node": "^20.0.0",
-    "@vectros-ai/sdk": "1.0.0-staging.dab67a04",
+    "@vectros-ai/sdk": "1.1.0-staging.9897ed49",
     "eslint": "^9.39.4",
     "globals": "^15.14.0",
     "tsup": "^8.0.0",

@@ -41,7 +41,7 @@ const folderDelete: ToolFactory = ({ client, log }) => ({
     'have to be emptied and deleted innermost-first. Note the emptiness check counts everything in the ' +
     'folder, INCLUDING items your ' +
     'credential cannot read — so a refusal you cannot account for from what you can list is expected ' +
-    'behaviour, not a bug, and retrying will not clear it. Requires the key to allow folders:d — a key ' +
+    'behavior, not a bug, and retrying will not clear it. Requires the key to allow folders:d — a key ' +
     'without it gets a permission error. Protected folders (e.g. a context root) cannot be deleted at ' +
     'all, however empty.',
   inputSchema,
@@ -53,7 +53,7 @@ const folderDelete: ToolFactory = ({ client, log }) => ({
     try {
       await client.folders.deleteFolder({ id });
       log.debug({ tool: 'folder_delete', id }, 'folder_delete ok');
-      return { content: [{ type: 'text', text: JSON.stringify({ deleted: true, id }, null, 2) }] };
+      return { content: [{ type: 'text', text: JSON.stringify({ deleted: true, id }) }] };
     } catch (err) {
       log.warn({ tool: 'folder_delete', id, err: String(err) }, 'folder_delete failed');
       return toolError('folder_delete', err);

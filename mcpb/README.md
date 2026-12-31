@@ -22,9 +22,9 @@ install for [Claude Desktop](https://claude.ai/download). Instead of editing
 ## A note on the key
 
 The extension does **not** provision a credential — there is no unattended
-signup. The key field's help text points at `npx -y @vectros-ai/cli bootstrap --tenant live --no-merge`,
-which mints a least-privilege scoped key (`ssk_...`) after a one-time
-developer-portal sign-in, and at `npx -y @vectros-ai/cli keyring show --format raw`,
+signup. The key field's help text points at `npx -y @vectros-ai/cli login`, a sign-in in your browser,
+then at `npx -y @vectros-ai/cli bootstrap --tenant live --no-merge`,
+which mints a least-privilege scoped key (`ssk_...`), and at `npx -y @vectros-ai/cli keyring show --format raw`,
 which prints it. The extension only injects a key you already have.
 
 ## Building the bundle

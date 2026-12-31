@@ -10,6 +10,7 @@ import type { AddressInfo } from 'node:net';
 import pino from 'pino';
 
 import { createRequestServer, handleHostedMcpRequest, handlerErrorLevel, type HandleRequestOptions } from '../../src/hosted.js';
+import { contentFreeLogger } from '../../src/log.js';
 import { VectrosMCPServer } from '../../src/server.js';
 import { Server as ProtocolServer, InMemoryTransport } from '@modelcontextprotocol/server';
 import { Writable } from 'node:stream';
@@ -391,6 +392,62 @@ test('the credential does not appear in the server\'s own log output, at debug l
   }
 });
 
+test('a failed tool call is logged with the tool, the status and the error class, and nothing the caller sent', async () => {
+  // The stand-in repeats the request in its error, as an API that names the refused value does.
+  const echo = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (c: Buffer) => chunks.push(c));
+    req.on('end', () => {
+      res.writeHead(422, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ message: `refused: ${req.url} ${Buffer.concat(chunks).toString('utf8')}` }));
+    });
+  });
+  const apiUrl = await listen(echo);
+  const lines: string[] = [];
+  const sink = new Writable({ write: (chunk, _e, cb) => (lines.push(String(chunk)), cb()) });
+  const logger = pino({ level: 'debug' }, sink);
+  const host = createServer((req, res) => {
+    void handleHostedMcpRequest(req, res, { credential: 'c', apiBaseUrl: apiUrl, allowLoopbackBaseUrl: true, logger });
+  });
+  const url = await listen(host);
+  const call = (id: number, name: string, args: object) => rpc(url, 'x', { jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args } });
+  try {
+    const answers = [
+      await call(2, 'record_get', { id: 'caller-value-1' }),
+      await call(3, 'record_query', { type: 'caller-value-2', field: 'mrn', value: 'caller-value-3' }),
+      await call(4, 'hybrid_search', { query: 'caller-value-4' }),
+    ];
+    assert.ok(answers.every((a) => a.text.includes('isError')), 'every call failed');
+    assert.doesNotMatch(lines.join(''), /caller-value|refused:/);
+    const failed = lines.map((l) => JSON.parse(l) as Record<string, unknown>).filter((l) => l.level === 40);
+    assert.deepEqual(failed.map((l) => l.tool), ['record_get', 'record_query', 'hybrid_search']);
+    for (const l of failed) {
+      assert.equal(l.status, 422);
+      assert.match(String(l.error), /Error$/);
+      assert.deepEqual(Object.keys(l).sort(), ['error', 'hostname', 'level', 'msg', 'pid', 'status', 'time', 'tool']);
+    }
+  } finally {
+    await new Promise((r) => host.close(() => r(undefined)));
+    await new Promise((r) => echo.close(() => r(undefined)));
+  }
+});
+
+test('contentFreeLogger keeps an error class only when the text starts with one', () => {
+  const seen: unknown[] = [];
+  const sink = new Writable({ write: (chunk, _e, cb) => (seen.push(JSON.parse(String(chunk))), cb()) });
+  const log = contentFreeLogger(pino({ base: null, timestamp: false }, sink));
+  log.warn({ tool: 't', err: 'a plain text with Status code: 503' }, 'm');
+  log.warn({ tool: 't', err: 'TypeError: caller text', id: 'caller-id', status: 'running' }, 'm');
+  log.warn({ err: new RangeError('caller text'), status: 500 }, 'm');
+  log.info('text');
+  assert.deepEqual(seen, [
+    { level: 40, tool: 't', error: 'unknown', status: 503, msg: 'm' },
+    { level: 40, tool: 't', error: 'TypeError', msg: 'm' },
+    { level: 40, error: 'RangeError', status: 500, msg: 'm' },
+    { level: 30, msg: 'text' },
+  ]);
+});
+
 test('each request closes its server and its transport exactly once', async () => {
   const api = await fakeApi();
   const host = await fakeHost(api.url);
@@ -565,7 +622,7 @@ async function connected(credential: string, apiBaseUrl: string, logger = silent
   return { client, close: async () => (await client.close(), await server.close()) };
 }
 
-test('a failing resource read is logged and rethrown with the credential redacted', async () => {
+test('a failing resource read is logged by its class and rethrown with the credential redacted', async () => {
   const api = await echoApi();
   const lines: string[] = [];
   const logger = pino({ level: 'debug' }, new Writable({ write: (chunk, _e, cb) => (lines.push(String(chunk)), cb()) }));
@@ -579,10 +636,11 @@ test('a failing resource read is logged and rethrown with the credential redacte
     assert.ok(caught instanceof Error, 'the read fails');
     assert.match(caught.message, /\[credential\]/, 'the upstream text reached the error, redacted');
     assert.ok(!caught.message.includes('sekret-res-7890'));
-    const warn = lines.map((l) => JSON.parse(l) as { level: number; msg: string; err?: string }).find((l) => l.msg === 'resource read failed');
+    const warn = lines.map((l) => JSON.parse(l) as { level: number; msg: string; err?: string; error?: string }).find((l) => l.msg === 'resource read failed');
     assert.ok(warn, 'the failure is logged');
     assert.equal(warn.level, 40, 'at warn');
-    assert.match(String(warn.err), /\[credential\]/);
+    assert.match(String(warn.error), /Error$/, 'by its class');
+    assert.equal(warn.err, undefined, 'without its text');
     assert.ok(!lines.join('').includes('sekret-res-7890'), 'not in any log line');
   } finally {
     await close();

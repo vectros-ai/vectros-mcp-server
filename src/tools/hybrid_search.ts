@@ -8,8 +8,8 @@
  *                         `limit` to pull more in one call when you can accept the cost; the
  *                         per-response byte budget still trims an oversized tail.
  *
- * Pagination is via `offset`; `totalResults` (the full matching pool) drives an explicit
- * `hasMore` flag so an agent knows when more results remain past the current page.
+ * Pagination is via `offset`. The API's own `hasMore` says whether another page has results, and is passed on
+ * as it is; it becomes true only when this tool trimmed the page itself and the next `offset` can be requested.
  */
 import { z } from 'zod';
 import type { Vectros } from '@vectros-ai/sdk';
@@ -19,6 +19,8 @@ import { MAX_CONTENT_TYPES, MAX_SCOPE_FILTERS } from './limits.js';
 
 const MCP_DEFAULT_LIMIT = 3;
 const MCP_MAX_LIMIT = 50;
+// The highest `offset` the search API accepts.
+const MAX_OFFSET = 200;
 // Keep a single tool-result well under a typical MCP client's result cap so one search can't blow the
 // agent's context window. contextText (the broad passage per hit) is the heavy part and is omitted by
 // default (opt in with includeContext); this budget is the backstop for everything else. Measured as
@@ -137,7 +139,7 @@ const inputSchema = {
     .record(z.string(), z.unknown())
     .optional()
     .describe(
-      'Field-level metadata filters (AND-combined). Value = scalar (equality), array (OR-set), or ' +
+      'Field-level metadata filters (AND-combined) on filterable fields, which `list_schemas` with `recordType` shows. Value = scalar (equality), array (OR-set), or ' +
         'operator map: $eq/$ne/$gt/$gte/$lt/$lte (scalar) or $in/$nin (array). ' +
         'e.g. {"status":"open"} or {"price":{"$gte":100,"$lte":500}}. A geo field takes $near, alone in its map and at ' +
         'most once per search: {"location":{"$near":{"lat":47.6,"lon":-122.3,"radiusMeters":5000}}} keeps content within ' +
@@ -149,7 +151,9 @@ const inputSchema = {
         'it is signed, such a ' +
         'search is refused (400 GEOCODING_WAIVER_V2_REQUIRED). A string bound for $gt/$gte/$lt/$lte can only ' +
         'contain letters, digits and _ . : + - / @ , # & % = (400 otherwise, and for an empty bound or the word TO); leave ' +
-        'a side out for an open range.',
+        'a side out for an open range. With API 1.1.0 or later, a text bound works in keyword search only: SEMANTIC refuses it (400), and HYBRID ' +
+        'applies it in the keyword part alone and answers `degraded: true`, or 400 with requireComplete. A bound on a date ' +
+        'or instant field is not a text bound when you send `typeName`.',
     ),
   // Ownership.
   userId: z.string().optional().describe('Restrict to content owned by this user (Vectros UUID).'),
@@ -225,7 +229,8 @@ const inputSchema = {
     .describe(
       'When true, fail closed (HTTP 503) if a search backend is unavailable rather than silently returning ' +
         'partial/degraded results. Default false (degrade to the surviving engine; the result still flags degraded). ' +
-        'It also returns a 503 instead of a result flagged incompleteResults: a search with sortBy, or with filters and no query.',
+        'It is a 400 when you have more memberships than one request reads. ' +
+        'Any other answer that would carry `incompleteResults: true` is refused with a `503`.',
     ),
   // Ordering.
   sortBy: z
@@ -314,7 +319,7 @@ const hybridSearch: ToolFactory = ({ client, log }) => ({
   description:
     'Search your tenant\'s indexed content (documents + structured records) using hybrid BM25 + dense ranking. ' +
     'Returns up to `limit` results (default 3, max 50 — raise it in one call when you can accept the larger result) ' +
-    'with citations and surrounding context for grounding follow-up reasoning. ' +
+    'with citations and the matched text (more context with includeContext) for grounding follow-up reasoning. ' +
     'Narrow with contentTypes/typeName/filters, ownership (userId, and scope for ONE ownership dimension or ' +
     'scopeFilters for several at once — e.g. one client within one org), folder scope, a created date window, ' +
     'keyword precision (textMode OR/AND/PHRASE, stopwords en/none, stemming), relevance floors (minSimilarity/minTextRelevance), uniqueDocuments, ' +
@@ -331,8 +336,12 @@ const hybridSearch: ToolFactory = ({ client, log }) => ({
     'createdAfter/createdBefore filters are a separate thing and do filter on true creation time.) ' +
     'To stay within the agent context window each hit returns its matched ' +
     'chunkText + a short snippet by default; set includeContext:true for the broader surrounding passage. If the ' +
-    'whole result would be too large it is truncated to its first hits, in result order (truncated:true). totalResults is the full ' +
-    'matching pool and hasMore:true means results remain past this page — raise limit or advance offset to fetch them. ' +
+    'whole result would be too large it is truncated to its first hits, in result order (truncated:true). ' +
+    'totalResults is approximate, not a count of every match. hasMore:true means there is more to fetch: raise ' +
+    'limit (max 50), or add the number of hits returned to offset (max 200). If truncated:true, use offset: a ' +
+    'larger limit does not help. hasMore:false means paging returns nothing more, not that nothing else matches: ' +
+    'to find more, narrow the search with filters. In HYBRID the order can shift between pages, so prefer a ' +
+    'larger limit to paging. ' +
     'textLegEmpty:true flags that the keyword (BM25) leg matched nothing (all textScores 0) — typically the default ' +
     'PHRASE mode finding no contiguous match for a long natural-language query. Loosen the keyword leg: shorten the ' +
     'query to its key terms, or set textMode "AND" (all terms, higher precision) or "OR" (any term, broad recall); ' +
@@ -422,25 +431,22 @@ const hybridSearch: ToolFactory = ({ client, log }) => ({
       // Per-response size budget: a single search must not overflow the agent's context window.
       // Drop hits from the end of the result order (the least relevant, or the last in sortBy order) until the serialized result fits, flagging the truncation
       // (mirrors the `degraded` signal). Keeps at least the top hit.
-      let text = JSON.stringify(envelope, null, 2);
+      let text = JSON.stringify(envelope);
       while (shaped.length > 1 && text.length > MCP_RESPONSE_CHAR_BUDGET) {
         shaped = shaped.slice(0, -1);
         envelope.results = shaped;
         envelope.truncated = true;
         envelope.returnedResults = shaped.length;
-        text = JSON.stringify(envelope, null, 2);
+        text = JSON.stringify(envelope);
       }
 
-      // Explicit more-remains signal: totalResults is the full matching pool. Computed from the
-      // FINAL returned count (after any size-budget truncation) so it is the single authoritative "there
-      // is more to fetch" flag — it fires whenever the agent hasn't seen the whole pool, whether the
-      // shortfall is the `limit` ceiling, the `offset` window, or a locally-trimmed tail. Advance `offset`
-      // (or raise `limit`) to fetch the rest. Only asserted when the backend reported totalResults.
-      const offset = (args.offset as number | undefined) ?? 0;
-      const totalResults = (result as { totalResults?: unknown }).totalResults;
-      if (typeof totalResults === 'number' && offset + shaped.length < totalResults) {
+      // `hasMore` is the API's: totalResults is approximate, so it cannot say whether another page has results.
+      // The API does not know about hits trimmed here, so a trimmed page has more, as long as the offset that
+      // continues after the returned hits is one the API accepts.
+      const nextOffset = ((args.offset as number | undefined) ?? 0) + shaped.length;
+      if (envelope.truncated && nextOffset <= MAX_OFFSET) {
         envelope.hasMore = true;
-        text = JSON.stringify(envelope, null, 2);
+        text = JSON.stringify(envelope);
       }
 
       log.debug(

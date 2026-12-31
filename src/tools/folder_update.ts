@@ -83,7 +83,7 @@ const folderUpdate: ToolFactory = ({ client, log }) => ({
 
       const updated = await client.folders.patchFolder({ id, body: body as Vectros.FolderRequest });
       log.debug({ tool: 'folder_update', id }, 'folder_update ok');
-      return { content: [{ type: 'text', text: JSON.stringify(updated, null, 2) }] };
+      return { content: [{ type: 'text', text: JSON.stringify(updated) }] };
     } catch (err) {
       log.warn({ tool: 'folder_update', id, err: String(err) }, 'folder_update failed');
       return toolError('folder_update', err);

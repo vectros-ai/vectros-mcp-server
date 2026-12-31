@@ -49,7 +49,7 @@ const itemSchema = z.strictObject({
   type: z
     .string()
     .min(1, 'type is required')
-    .describe('Record type / schema name (e.g. "task"). Must match an existing schema — see list_schemas.'),
+    .describe('Record type / schema name (e.g. "task"). Must match an existing schema: `list_schemas` with `recordType` shows its required fields and allowed values.'),
   fields: z
     .record(z.string(), z.unknown())
     .describe(
@@ -69,7 +69,7 @@ const itemSchema = z.strictObject({
         'externalId WITHIN a single batch are only refused as a `conflict` under ' +
         'atomicity:"all_or_nothing". Under the DEFAULT best_effort each item is written independently, so ' +
         'the second matches what the first just wrote and reports `updated` — a duplicate key in your ' +
-        'input silently collapses two rows into one, counted in `succeeded`, not in `failed`. ' +
+        'input silently collapses two items into one record, counted in `succeeded`, not in `failed`. ' +
         'De-duplicate by externalId before sending, or use all_or_nothing if you need the batch to ' +
         'refuse. A result returns the record\'s `id`, not the record itself; fetch that with ' +
         'record_get/record_batch_get.',
@@ -126,8 +126,8 @@ const inputSchema = {
         'fails nothing is written at all, and the items that were themselves fine report status ' +
         '"not_committed". Choose all_or_nothing when the records are interdependent or a half-written ' +
         'set would be worse than none; note it can still be refused as too large to commit atomically ' +
-        'even within the item limit, because that transaction is bounded by underlying storage rows ' +
-        'rather than by item count (nothing is written when that happens).',
+        'even within the item limit, because that transaction is bounded by the number of stored entries it ' +
+        'writes, not by item count (nothing is written when that happens).',
     ),
   upsert: z
     .boolean()
@@ -169,9 +169,9 @@ const recordBatchWrite: ToolFactory = ({ client, log }) => ({
     '`code` and a human-readable `message` — read it before resubmitting. It does NOT carry the record ' +
     'itself; fetch that with record_get/record_batch_get. A per-item `status` is created (new record ' +
     'written), updated (an existing record matched — overwritten only if you passed upsert:true, ' +
-    'otherwise returned unchanged, so this is not by itself evidence of a write), conflict (uniqueness ' +
-    'or version; error.code SUBJECT_ERASURE_IN_PROGRESS means an erasure of the owner is running, do not retry; ' +
-    'erasure_status_unavailable means retry the item), invalid (validation — read `error.message` for which field), forbidden (your ' +
+    'otherwise returned unchanged, so this is not by itself evidence of a write), conflict (a uniqueness ' +
+    'or version conflict, or a membership limit that was reached, MEMBERSHIP_LIMIT_REACHED; error.code SUBJECT_ERASURE_IN_PROGRESS means an erasure of the owner is running, do not retry; ' +
+    'erasure_status_unavailable means retry the item; namespace_registration_unreadable means retrying does not help, read `error.message`), invalid (validation — read `error.message` for which field), forbidden (your ' +
     'credential lacks the scope or ownership that item needed — fix the credential, not the item), ' +
     'not_committed (this item was fine but an all_or_nothing batch was aborted by a different item, so ' +
     'resubmitting with that one fixed writes this one unchanged), or not_attempted (the request ran out of time ' +
@@ -235,7 +235,7 @@ const recordBatchWrite: ToolFactory = ({ client, log }) => ({
         },
         'record_batch_write ok',
       );
-      return { content: [{ type: 'text', text: JSON.stringify(response, null, 2) }] };
+      return { content: [{ type: 'text', text: JSON.stringify(response) }] };
     } catch (err) {
       log.warn(
         { tool: 'record_batch_write', itemCount: items?.length, err: String(err) },

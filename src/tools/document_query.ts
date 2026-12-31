@@ -31,8 +31,8 @@
 import { z } from 'zod';
 import type { Vectros } from '@vectros-ai/sdk';
 import type { ToolFactory, ToolResult } from './types.js';
-import { toolError } from './errors.js';
-import { pageItems, type Page } from '../paging.js';
+import { refuseListFiltersOnLookup, toolError } from './errors.js';
+import { incompleteNotice, pageItems, type Page } from '../paging.js';
 
 const MCP_DEFAULT_LIMIT = 3;
 const MCP_MAX_LIMIT = 100;
@@ -135,6 +135,10 @@ const documentQuery: ToolFactory = ({ client, log }) => ({
     try {
       let page: Page<Vectros.DocumentResponse>;
       if (field) {
+        // Never pass these on instead: the lookup request has a `userId` and a `scope` of its own, which
+        // choose the schema when a root key asks.
+        const refused = refuseListFiltersOnLookup('document_query', args, ['folderId', 'userId', 'scope']);
+        if (refused) return refused;
         // Lookup mode — validate exactly one lookup shape, then require `type`.
         const hasEquality = value !== undefined;
         const hasRange = from !== undefined || to !== undefined;
@@ -211,7 +215,7 @@ const documentQuery: ToolFactory = ({ client, log }) => ({
       }
       const documents = pageItems(page);
       const nextCursor = page.nextCursor ?? null;
-      return { content: [{ type: 'text', text: JSON.stringify({ data: documents, nextCursor }, null, 2) }] };
+      return { content: [{ type: 'text', text: JSON.stringify({ data: documents, nextCursor, ...incompleteNotice(page) }) }] };
     } catch (err) {
       log.warn({ tool: 'document_query', err: String(err) }, 'document_query failed');
       return toolError('document_query', err);

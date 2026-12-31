@@ -34,7 +34,7 @@ const inputSchema = {
     .min(1)
     .optional()
     .describe(
-      'Max output tokens. claude-haiku-5-5, claude-sonnet-5, claude-sonnet-5-5, claude-opus-5-5 and amazon-ergo-1 can reason before they answer; ' +
+      'Max output tokens. claude-haiku-5-5, claude-sonnet-5, claude-sonnet-5-5, claude-sonnet-5-6, claude-opus-5-5 and amazon-ergo-1 can reason before they answer; ' +
         'when they do, the reasoning counts against this limit, so a small value can return little or no text. ' +
         'Leave headroom: 1024 or more for a short answer.',
     ),
@@ -98,15 +98,11 @@ const documentAsk: ToolFactory = ({ client, log }) => ({
         content: [
           {
             type: 'text',
-            text: JSON.stringify(
-              {
-                answer: aggregated.answer,
-                documentContext: aggregated.documentContext,
-                usage: aggregated.usage,
-              },
-              null,
-              2,
-            ),
+            text: JSON.stringify({
+              answer: aggregated.answer,
+              documentContext: aggregated.documentContext,
+              usage: aggregated.usage,
+            }),
           },
         ],
       };

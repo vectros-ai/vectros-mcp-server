@@ -5,33 +5,34 @@
  * pattern. MCP clients can list/read resources passively (without
  * a tool call) to surface ambient context to the agent.
  *
- * Returns the full schema catalog as JSON text (mimeType
- * application/json). Honors the credential's AccessProfile scope —
+ * Returns an index of the schema catalog as JSON text (mimeType
+ * application/json; see src/schema-answers.ts). Honors the credential's AccessProfile scope —
  * exactly what `list_schemas` returns with no filters.
  *
  * `listSchemas` returns the `{ data, nextCursor }` page envelope (SDK
- * 0.23); we drain every page into the flat `SchemaResponse[]` so the
- * resource body stays a bare array — in lockstep with the `list_schemas`
+ * 0.23); we drain every page into a flat list so the
+ * resource body stays a bare array — or the array beside the notice when a
+ * page said that it may be incomplete — in lockstep with the `list_schemas`
  * tool. See src/paging.ts.
  */
 import type { Vectros } from '@vectros-ai/sdk';
 import type { ResourceFactory } from './types.js';
-import { drainPages } from '../paging.js';
+import { drainAnswer } from '../paging.js';
+import { schemaIndex } from '../schema-answers.js';
 
 const schemasResource: ResourceFactory = ({ client }) => ({
   name: 'schemas',
   uri: 'vectros://schemas',
   title: 'Record schema catalog',
   description:
-    'The structured-record schema catalog visible to the current credential. Each schema describes a ' +
-    'record type (e.g. "patient", "clinical_note"), its fields, lookup-indexed fields, and capabilities. ' +
-    'Equivalent to calling the `list_schemas` tool with no filters.',
+    'The types visible to the current credential (e.g. "patient", "clinical_note"), with a short description, the name and type of ' +
+    'each field and the lookup fields. Equivalent to calling the `list_schemas` tool without arguments.',
   mimeType: 'application/json',
   read: async (): Promise<string> => {
-    const schemas = await drainPages<Vectros.SchemaResponse>((startFrom) =>
+    const answer = await drainAnswer<Vectros.SchemaResponse>((startFrom) =>
       client.schemas.listSchemas({ startFrom }),
     );
-    return JSON.stringify(schemas, null, 2);
+    return JSON.stringify(schemaIndex(answer));
   },
 });
 

@@ -12,18 +12,21 @@
  *
  * `listSchemas` returns the `{ data, nextCursor }` page
  * envelope (page size 20, server-capped at 100). We
- * DRAIN every page (schemas are small metadata objects; the full catalog
- * fits agent context) and serialize the flat `SchemaResponse[]`. See
- * src/paging.ts.
+ * DRAIN every page and serialize the flat list of schemas, or
+ * `{ data, incompleteResults, incompleteReasons }` when a page said that
+ * it may be incomplete. See src/paging.ts.
  *
- * No MCP-specific result cap applies — unlike record_query/hybrid_search,
- * the full schema catalog is the point of this tool.
+ * Every type is listed: no result cap applies, because the catalog is the
+ * point of this tool. So that a real catalog fits an agent's context, the
+ * list is an index; with `recordType` the answer is that type's schema (see
+ * src/schema-answers.ts for both).
  */
 import { z } from 'zod';
 import type { Vectros } from '@vectros-ai/sdk';
 import type { ToolFactory, ToolResult } from './types.js';
 import { toolError } from './errors.js';
-import { drainPages } from '../paging.js';
+import { drainAnswer } from '../paging.js';
+import { schemaDetail, schemaIndex } from '../schema-answers.js';
 
 const inputSchema = {
   userId: z
@@ -62,15 +65,20 @@ const listSchemas: ToolFactory = ({ client, log }) => ({
   name: 'list_schemas',
   title: 'List record schemas',
   description:
-    'List the structured-record schema catalog for your tenant. ' +
-    'Each schema describes a record type (e.g. "patient", "clinical_note") — its fields, lookup-indexed fields, and capabilities. ' +
-    'A type published for anonymous reads carries `publicView`: mode `record` makes every declared field public (image ' +
+    'List the types you can use (e.g. "patient", "clinical_note"): for each one its `id`, `typeName`, `displayName`, `description` (cut at 200 characters), `allowedSurfaces`, ' +
+    '`fields` (name and type) and `lookupFields` (each entry as a lookup takes it in `field`). `basedOn` marks a customized copy of a type, ' +
+    'and `active: false` a type you cannot create records of. ' +
+    'Before you filter or sort, look up by range or prefix, look up a field with a fixed set of values (`enum`), or write, call it again with `recordType` (and the same `surface` for a user or entity type): ' +
+    'that shows the full definition, such as required fields, allowed values, filters, sorting and writing rules. ' +
+    'There, a setting that is not shown is not set, and a flag that is not shown has its default value. ' +
+    'A type published for anonymous reads then carries `publicView`: mode `record` makes every declared field public (image ' +
     'fields too, as image objects with a public address), mode `projection` only the fields it lists; records of such a type also show their `publicId` and ' +
     '`publicState`. ' +
     'This server reads with your own credential only; it has no anonymous public-read tool. ' +
     'Use this to discover what record types exist before calling `record_query`. ' +
     'Filter with `surface` (record/document/user/entity — e.g. only document types), `recordType` (resolve ' +
-    'one schema by its type name), or `userId`/`scope`; default returns everything the credential can see.',
+    'one schema by its type name), or `userId`/`scope`; default lists every type the credential can see. ' +
+    'The answer is an array of schemas; if it may be incomplete, it is `{ data, incompleteResults, incompleteReasons }` with the schemas in `data`.',
   inputSchema,
   // A pure read — never creates, modifies, or deletes anything server-side.
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
@@ -80,16 +88,16 @@ const listSchemas: ToolFactory = ({ client, log }) => ({
     const surface = args.surface as 'record' | 'document' | 'user' | 'entity' | undefined;
     const recordType = args.recordType as string | undefined;
     try {
-      // Drain the paged envelope into the full catalog (flat array).
-      const schemas = await drainPages<Vectros.SchemaResponse>((startFrom) =>
+      // Drain the paged envelope into the full catalog: a flat array, unless a page said it may be incomplete.
+      const answer = await drainAnswer<Vectros.SchemaResponse>((startFrom) =>
         client.schemas.listSchemas({ userId, scope, surface, recordType, startFrom }),
       );
       log.debug(
-        { tool: 'list_schemas', userId, scope, surface, recordType, returned: schemas.length },
+        { tool: 'list_schemas', userId, scope, surface, recordType, returned: (Array.isArray(answer) ? answer : answer.data).length },
         'list_schemas ok',
       );
       return {
-        content: [{ type: 'text', text: JSON.stringify(schemas, null, 2) }],
+        content: [{ type: 'text', text: JSON.stringify(recordType?.trim() ? schemaDetail(answer) : schemaIndex(answer)) }],
       };
     } catch (err) {
       log.warn({ tool: 'list_schemas', err: String(err) }, 'list_schemas failed');

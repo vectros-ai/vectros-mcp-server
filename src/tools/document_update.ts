@@ -138,7 +138,7 @@ const documentUpdate: ToolFactory = ({ client, log }) => ({
         ...(patch as Omit<Vectros.DocumentPatchRequest, 'id'>),
       });
       log.debug({ tool: 'document_update', documentId: resolved.id, externalId }, 'document_update ok');
-      return { content: [{ type: 'text', text: JSON.stringify(updated, null, 2) }] };
+      return { content: [{ type: 'text', text: JSON.stringify(updated) }] };
     } catch (err) {
       log.warn({ tool: 'document_update', documentId, err: String(err) }, 'document_update failed');
       return toolError('document_update', err);

@@ -9,7 +9,7 @@
  * in the URL), mirroring record_query / document_query.
  */
 import type { VectrosClient } from '@vectros-ai/sdk';
-import { pageItems } from '../paging.js';
+import { incompleteNotice, pageItems, type Page } from '../paging.js';
 
 export interface Selector {
   id?: string;
@@ -42,6 +42,14 @@ function validateSelector(sel: Selector, entity: string, fieldName: string): str
   return undefined;
 }
 
+/** Said after "no such item" when the API said that its answer may be incomplete, so that nobody creates the item a second time. */
+function mayExist(page: Page<unknown>, entity: string): string {
+  const { incompleteResults, incompleteReasons } = incompleteNotice(page);
+  if (!incompleteResults && !incompleteReasons) return '';
+  const why = Array.isArray(incompleteReasons) ? ` (${incompleteReasons.join(', ')})` : '';
+  return ` The answer may be incomplete${why}, so the ${entity} may exist.`;
+}
+
 export async function resolveRecordIdByExternalId(
   client: VectrosClient,
   sel: Selector,
@@ -57,7 +65,7 @@ export async function resolveRecordIdByExternalId(
   });
   const items = pageItems(page);
   if (items.length === 0) {
-    return { error: `No record of type '${sel.type}' with externalId '${sel.externalId}'.` };
+    return { error: `No record of type '${sel.type}' with externalId '${sel.externalId}'.${mayExist(page as Page<unknown>, 'record')}` };
   }
   return { id: items[0].id as string };
 }
@@ -77,7 +85,7 @@ export async function resolveDocumentIdByExternalId(
   });
   const items = pageItems(page);
   if (items.length === 0) {
-    return { error: `No document of type '${sel.type}' with externalId '${sel.externalId}'.` };
+    return { error: `No document of type '${sel.type}' with externalId '${sel.externalId}'.${mayExist(page as Page<unknown>, 'document')}` };
   }
   return { id: items[0].id as string };
 }

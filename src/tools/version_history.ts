@@ -17,7 +17,7 @@ import { z } from 'zod';
 import type { Vectros } from '@vectros-ai/sdk';
 import type { ToolFactory, ToolResult } from './types.js';
 import { toolError } from './errors.js';
-import { pageItems } from '../paging.js';
+import { incompleteNotice, pageItems, type Page } from '../paging.js';
 
 const inputSchema = {
   resourceType: z
@@ -56,7 +56,7 @@ const versionHistory: ToolFactory = ({ client, log }) => ({
         { tool: 'version_history', resourceType, id, returned: versions.length },
         'version_history ok',
       );
-      return { content: [{ type: 'text', text: JSON.stringify({ data: versions, nextCursor }, null, 2) }] };
+      return { content: [{ type: 'text', text: JSON.stringify({ data: versions, nextCursor, ...incompleteNotice(page as Page<unknown>) }) }] };
     } catch (err) {
       log.warn({ tool: 'version_history', resourceType, id, err: String(err) }, 'version_history failed');
       return toolError('version_history', err);

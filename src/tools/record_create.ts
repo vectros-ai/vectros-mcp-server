@@ -30,7 +30,7 @@ const inputSchema = {
     .record(z.string(), z.unknown())
     .describe(
       'The record payload — a JSON object of field→value, validated against the type schema. ' +
-        'Call list_schemas to learn required fields, types, and enum values. Every number must fall within ' +
+        'Call `list_schemas` with `recordType` to learn required fields, types, and enum values. Every number must fall within ' +
         'the signed 64-bit range (a value outside it, or with >38 significant digits, is refused with a 400 ' +
         'naming the field) — send a larger whole number (e.g. a big external id) as a STRING, which stores ' +
         'it exactly and supports exact-match lookup.',
@@ -83,7 +83,7 @@ const recordCreate: ToolFactory = ({ client, log }) => ({
   title: 'Create a record',
   description:
     'Create a structured record of a given type. Provide `type` and `fields` (the payload, validated ' +
-    'against the type schema — call list_schemas first to learn required fields and enums). Idempotent ' +
+    'against the type schema — call `list_schemas` with `recordType` first to learn required fields and enums). Idempotent ' +
     'by `externalId`. Requires the key to allow records:c (and records:r to receive the existing record ' +
     'on a collision).',
   inputSchema,
@@ -112,7 +112,7 @@ const recordCreate: ToolFactory = ({ client, log }) => ({
         },
       }, createOptions(args.externalId as string | undefined));
       log.debug({ tool: 'record_create', type, id: created.id }, 'record_create ok');
-      return { content: [{ type: 'text', text: JSON.stringify(created, null, 2) }] };
+      return { content: [{ type: 'text', text: JSON.stringify(created) }] };
     } catch (err) {
       log.warn({ tool: 'record_create', type, err: String(err) }, 'record_create failed');
       return toolError('record_create', err);

@@ -33,4 +33,45 @@ export function createLogger(ctx: LogContext = {}): Logger {
   );
 }
 
+/** The error's class from its text (`String(err)`), and the API's status code when the text carries one. */
+function errorLabel(text: string): { error: string; status?: number } {
+  const name = /^([A-Za-z_$][\w$]{0,63})(?::|\s|$)/.exec(text)?.[1];
+  const status = /\bStatus code: (\d{3})\b/.exec(text)?.[1];
+  return {
+    error: name !== undefined && /(?:Error|Exception)$/.test(name) ? name : 'unknown',
+    ...(status !== undefined ? { status: Number(status) } : {}),
+  };
+}
+
+/** One wrapper per logger, since a hosted server is built for every request. */
+const contentFree = new WeakMap<Logger, Logger>();
+
+/**
+ * The logger of a request-scoped server, over the host's or the default one. A hosted server's log belongs to the host, and its
+ * callers' data doesn't belong there: of a line's fields only the tool's name, a numeric status and the error's class are
+ * passed on. An error's text isn't, because it can repeat what the caller sent.
+ */
+export function contentFreeLogger(logger: Logger): Logger {
+  const known = contentFree.get(logger);
+  if (known) return known;
+  const at =
+    (level: 'trace' | 'debug' | 'info' | 'warn' | 'error' | 'fatal') =>
+    (fields: unknown, msg?: string): void => {
+      if (typeof fields === 'string') return logger[level](fields);
+      const f = (fields ?? {}) as { tool?: unknown; status?: unknown; err?: unknown };
+      const kept = {
+        ...(typeof f.tool === 'string' ? { tool: f.tool } : {}),
+        ...(f.err !== undefined ? errorLabel(String(f.err)) : {}),
+        ...(typeof f.status === 'number' ? { status: f.status } : {}),
+      };
+      logger[level](kept, msg);
+    };
+  const wrapped = {
+    level: logger.level,
+    trace: at('trace'), debug: at('debug'), info: at('info'), warn: at('warn'), error: at('error'), fatal: at('fatal'),
+  } as unknown as Logger;
+  contentFree.set(logger, wrapped);
+  return wrapped;
+}
+
 export type { Logger };

@@ -37,7 +37,7 @@ const runGet: ToolFactory = ({ client, log }) => ({
       // The credential's own app context: the one agent_run starts runs in.
       const run = await client.agents.getRun({ id: runId });
       log.debug({ tool: 'run_get', runId, status: run.status, terminal: run.terminal }, 'run_get ok');
-      return { content: [{ type: 'text', text: JSON.stringify(run, null, 2) }] };
+      return { content: [{ type: 'text', text: JSON.stringify(run) }] };
     } catch (err) {
       log.warn({ tool: 'run_get', runId, err: String(err) }, 'run_get failed');
       return toolError('run_get', err);

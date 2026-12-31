@@ -40,7 +40,7 @@ const inputSchema = {
     .string()
     .optional()
     .describe(
-      'Inference model alias (e.g. claude-haiku-5-5, claude-sonnet-5-5, claude-opus-5-5). ' +
+      'Inference model alias (e.g. claude-haiku-5-5, claude-sonnet-5-6, claude-opus-5-5). ' +
         'Omit it to use the platform default, which GET /v1/models reports as `defaultModel`; that endpoint also lists the catalog the calling key can reach. ' +
         'When `providerAlias` is set, this instead names the model on that provider\'s own id space.',
     ),
@@ -115,7 +115,9 @@ const inputSchema = {
           'Field-level metadata filters (AND-combined). Value = scalar (equality), array (OR-set), or operator ' +
             'map ($eq/$ne/$gt/$gte/$lt/$lte, $in/$nin). e.g. {"status":"open"}. A string bound for $gt/$gte/$lt/$lte ' +
             'can only contain letters, digits and _ . : + - / @ , # & % = (400 otherwise, and for an empty bound or the ' +
-            'word TO); leave a side out for an open range. A filter on context_id or tenant_id is refused (400): ' +
+            'word TO); leave a side out for an open range. With API 1.1.0 or later, a text bound works in keyword search only: SEMANTIC refuses it ' +
+            '(400), and HYBRID applies it in the keyword part alone and answers `degraded: true`, or 400 with requireComplete. ' +
+            'A bound on a date or instant field is not a text bound when you send `typeName`. A filter on context_id or tenant_id is refused (400): ' +
             'retrieval covers what your credential can read.',
         ),
       createdAfter: z
@@ -133,7 +135,11 @@ const inputSchema = {
       requireComplete: z
         .boolean()
         .optional()
-        .describe('Fail closed (503) on a degraded search backend instead of grounding on partial results. Default false.'),
+        .describe(
+          'Fail closed (503) on a degraded search backend instead of grounding on partial results. Default false. ' +
+            'It is a 400 when you have more memberships than one request reads. ' +
+            'Any other answer that would carry `incompleteResults: true` is refused with a `503`.',
+        ),
     })
     .optional()
     .describe('Retrieval params + scoping. Default mode HYBRID, limit ' + SEARCH_MCP_DEFAULT_LIMIT + '.'),
@@ -143,7 +149,7 @@ const inputSchema = {
     .min(1)
     .optional()
     .describe(
-      'Max output tokens. claude-haiku-5-5, claude-sonnet-5, claude-sonnet-5-5, claude-opus-5-5 and amazon-ergo-1 can reason before they answer; ' +
+      'Max output tokens. claude-haiku-5-5, claude-sonnet-5, claude-sonnet-5-5, claude-sonnet-5-6, claude-opus-5-5 and amazon-ergo-1 can reason before they answer; ' +
         'when they do, the reasoning counts against this limit, so a small value can return little or no text. ' +
         'Leave headroom: 1024 or more for a short answer.',
     ),
@@ -154,7 +160,7 @@ const inputSchema = {
     .optional()
     .describe(
       'Sampling temperature (0.0–1.0). Default 0.3 — lower favors deterministic, retrieval-grounded answers. ' +
-        'The platform ignores it for claude-haiku-5-5, claude-sonnet-5, claude-sonnet-5-5, claude-opus-5-5 and amazon-ergo-1, which sample at their own default; ' +
+        'The platform ignores it for claude-haiku-5-5, claude-sonnet-5, claude-sonnet-5-5, claude-sonnet-5-6, claude-opus-5-5 and amazon-ergo-1, which sample at their own default; ' +
         'it applies to models that accept a temperature, such as claude-haiku-4-5.',
     ),
 };
@@ -269,16 +275,12 @@ const ragAsk: ToolFactory = ({ client, log }) => ({
         content: [
           {
             type: 'text',
-            text: JSON.stringify(
-              {
-                answer: aggregated.answer,
-                searchResults: aggregated.searchResults,
-                truncationWarning: aggregated.truncationWarning,
-                usage: aggregated.usage,
-              },
-              null,
-              2,
-            ),
+            text: JSON.stringify({
+              answer: aggregated.answer,
+              searchResults: aggregated.searchResults,
+              truncationWarning: aggregated.truncationWarning,
+              usage: aggregated.usage,
+            }),
           },
         ],
       };

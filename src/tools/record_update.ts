@@ -91,7 +91,7 @@ const recordUpdate: ToolFactory = ({ client, log }) => ({
 
       const updated = await client.records.patchRecord({ id: resolved.id, body });
       log.debug({ tool: 'record_update', id: resolved.id, externalId }, 'record_update ok');
-      return { content: [{ type: 'text', text: JSON.stringify(updated, null, 2) }] };
+      return { content: [{ type: 'text', text: JSON.stringify(updated) }] };
     } catch (err) {
       log.warn({ tool: 'record_update', id, externalId, type, err: String(err) }, 'record_update failed');
       return toolError('record_update', err);

@@ -80,7 +80,7 @@ const inputSchema = {
       'The most this run\'s model calls may cost, in US cents. It can only lower the agent\'s own budget (a ' +
         'higher value is refused); a value below the platform minimum is refused with errorCode ' +
         '`BUDGET_TOO_LOW`, whose message names the minimum. Default: the agent\'s budget. A run that reaches it ' +
-        'ends `FAILED` with errorCode `BUDGET_EXCEEDED`.',
+        'ends `FAILED` with errorCode `BUDGET_EXCEEDED`. Not accepted for an agent that runs on your own provider.',
     ),
   readOnly: z
     .boolean()
@@ -104,8 +104,8 @@ const agentRun: ToolFactory = ({ client, log }) => ({
     'Run a stored agent (from agent_list) on one `input` and return its answer. The agent\'s tool calls act as ' +
     'you, with your own permissions, and only through the tools the agent lists; set `readOnly` to refuse every ' +
     'tool call that would change data. Cap the run\'s model cost with `maxInferenceCents` (it can only lower the ' +
-    'agent\'s own budget). The run is billed: model calls against your inference balance, and a fee per run, tool ' +
-    'calls and run time against your plan. An agent can search the web when its definition lists `web_search`, ' +
+    'agent\'s own budget). The run is billed: model calls against your inference balance (or by your own provider, ' +
+    'for an agent that runs on it), and a fee per run, tool calls and run time against your plan. An agent can search the web when its definition lists `web_search`, ' +
     'and fetch a page when it lists `web_fetch` and your tenant\'s owner has switched that on. Returns `{ runId, agentId, agentVersion, status, terminal, reason, ' +
     'errorCode, text, toolCalls, charged }`; `charged` carries the run\'s charge and refund in milli-cents (1 cent = 1000). Progress notifications keep the call ' +
     'alive while the run works for a client that resets its timeout on progress; cancelling the call cancels the ' +
@@ -242,7 +242,7 @@ const agentRun: ToolFactory = ({ client, log }) => ({
             '. The run may still be working: read it with run_get until `terminal` is true (run_get needs the ' +
             '`runs:r` scope).';
       }
-      return { content: [{ type: 'text', text: JSON.stringify(body, null, 2) }] };
+      return { content: [{ type: 'text', text: JSON.stringify(body) }] };
     } catch (err) {
       // This idempotency key already started a run: either the caller retried with its own key,
       // or the SDK re-sent a start whose first answer was lost. Either way that run is the
@@ -275,7 +275,7 @@ const agentRun: ToolFactory = ({ client, log }) => ({
               'the run ended and what it was charged, never its text. To start another run, pass a new ' +
               'idempotencyKey.',
           };
-          return { content: [{ type: 'text', text: JSON.stringify(body, null, 2) }] };
+          return { content: [{ type: 'text', text: JSON.stringify(body) }] };
         }
       }
       log.warn({ tool: 'agent_run', agentId, err: String(err) }, 'agent_run failed');

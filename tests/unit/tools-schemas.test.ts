@@ -422,7 +422,7 @@ test('rag_ask and document_ask maxTokens say that reasoning counts against it', 
 
 test('rag_ask temperature says the models that do not accept one ignore it', () => {
   const d = String(descriptionOf(tools.rag_ask.inputSchema.temperature));
-  assert.match(d, /ignores it for claude-haiku-5-5, claude-sonnet-5, claude-sonnet-5-5, claude-opus-5-5 and amazon-ergo-1/);
+  assert.match(d, /ignores it for claude-haiku-5-5, claude-sonnet-5, claude-sonnet-5-5, claude-sonnet-5-6, claude-opus-5-5 and amazon-ergo-1/);
   assert.match(d, /claude-haiku-4-5/, 'names a model it still applies to');
 });
 
@@ -463,6 +463,11 @@ test('document_ingest accepts indexMode NONE (store-only)', () => {
 test('document_ingest accepts file mode', () => {
   const r = validate('document_ingest', { title: 'X', filePath: '/tmp/foo.pdf' });
   assert.ok(r.success);
+});
+
+test('document_ingest takes ocr on or off, and nothing else', () => {
+  for (const ocr of ['on', 'off']) assert.ok(validate('document_ingest', { title: 'X', filePath: '/tmp/foo.pdf', ocr }).success);
+  for (const ocr of ['ON', 'auto', true]) assert.ok(!validate('document_ingest', { title: 'X', filePath: '/tmp/foo.pdf', ocr }).success);
 });
 
 test('document_ingest accepts file mode with explicit fileType', () => {

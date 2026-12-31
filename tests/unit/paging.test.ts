@@ -9,13 +9,22 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { drainPages, pageItems, type Page } from '../../src/paging.js';
+import { drainPages, incompleteNotice, pageItems, type Page } from '../../src/paging.js';
 
 test('pageItems unwraps data, defaulting absent/empty to []', () => {
   assert.deepEqual(pageItems({ data: [1, 2, 3] }), [1, 2, 3]);
   assert.deepEqual(pageItems({ data: [] }), []);
   assert.deepEqual(pageItems({}), [], 'absent data → empty array');
   assert.deepEqual(pageItems({ data: undefined, nextCursor: null }), []);
+});
+
+test('incompleteNotice passes on what the page says, and nothing for a complete page', () => {
+  assert.deepEqual(incompleteNotice({ incompleteResults: true, incompleteReasons: ['memberships_limited'] }), {
+    incompleteResults: true,
+    incompleteReasons: ['memberships_limited'],
+  });
+  assert.deepEqual(incompleteNotice({}), {});
+  assert.deepEqual(incompleteNotice({ incompleteResults: null, incompleteReasons: null }), {});
 });
 
 test('drainPages returns a single page when nextCursor is null', async () => {

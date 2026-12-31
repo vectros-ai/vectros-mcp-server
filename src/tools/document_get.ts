@@ -113,9 +113,9 @@ const documentGet: ToolFactory = ({ client, log }) => ({
     '`externalId` + `type` (resolved for you). Pass `includeText: true` to also fetch the text body ' +
     '(capped at ~8K tokens; `truncated: true` flag if cut). Text is available for every text-ingested ' +
     'document and for file-ingested documents unless they were uploaded with `storeText: false` (extracted ' +
-    'text discarded after indexing) or no text could be extracted from the file (`extraction.outcome` other ' +
-    'than OK/TRUNCATED, e.g. a scanned page, NOT_EXTRACTED for audio, video, an image, an archive or a file over 51,000,000 bytes, ' +
-    'or CUT_SHORT when reading was stopped at its time or memory limit before any text was read), and never for a document of a public-media type (an image) — then `textAvailable: false` is set; for a file-backed document the file can be fetched with `includeDownloadUrl` (for an image, a private copy of the processed image). ' +
+    'text discarded after indexing) or no text could be extracted from the file (`extraction.outcome` ' +
+    'says why, e.g. NO_TEXT_AFTER_OCR when OCR found none, NOT_EXTRACTED for audio, video, an archive, an image OCR does not read or a file over 51,000,000 bytes, ' +
+    'or CUT_SHORT when reading was stopped at its time or memory limit before any text was read; CUT_SHORT, OCR_FAILED and OCR_NOT_FUNDED can also have kept some text), and never for a document of a public-media type (an image) — then `textAvailable: false` is set; for a file-backed document the file can be fetched with `includeDownloadUrl` (for an image, a private copy of the processed image). ' +
     'Pass `includeDownloadUrl: true` to also ' +
     'get a short-lived presigned `downloadUrl` for the file (file-backed documents only). ' +
     'Returns the full document metadata, including its lifecycle `status` (ACTIVE, or ARCHIVED when ' +
@@ -187,7 +187,7 @@ const documentGet: ToolFactory = ({ client, log }) => ({
       log.debug({ tool: 'document_get', id, includeText, includeDownloadUrl }, 'document_get ok');
       return {
         content: [
-          { type: 'text', text: JSON.stringify(includeText || includeDownloadUrl ? { ...doc, ...extra } : doc, null, 2) },
+          { type: 'text', text: JSON.stringify(includeText || includeDownloadUrl ? { ...doc, ...extra } : doc) },
         ],
       };
     } catch (err) {

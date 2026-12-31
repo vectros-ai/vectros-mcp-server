@@ -85,7 +85,7 @@ const folderCreate: ToolFactory = ({ client, log }) => ({
         },
       }, createOptions(args.slug as string | undefined));
       log.debug({ tool: 'folder_create', id: folder.id, name: folder.name }, 'folder_create ok');
-      return { content: [{ type: 'text', text: JSON.stringify(folder, null, 2) }] };
+      return { content: [{ type: 'text', text: JSON.stringify(folder) }] };
     } catch (err) {
       log.warn({ tool: 'folder_create', err: String(err) }, 'folder_create failed');
       return toolError('folder_create', err);

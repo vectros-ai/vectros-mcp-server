@@ -32,7 +32,7 @@ const recordDelete: ToolFactory = ({ client, log }) => ({
     try {
       await client.records.deleteRecord({ id });
       log.debug({ tool: 'record_delete', id }, 'record_delete ok');
-      return { content: [{ type: 'text', text: JSON.stringify({ deleted: true, id }, null, 2) }] };
+      return { content: [{ type: 'text', text: JSON.stringify({ deleted: true, id }) }] };
     } catch (err) {
       log.warn({ tool: 'record_delete', id, err: String(err) }, 'record_delete failed');
       return toolError('record_delete', err);

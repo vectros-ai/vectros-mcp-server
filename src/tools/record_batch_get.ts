@@ -20,6 +20,7 @@
 import { z } from 'zod';
 import type { Vectros } from '@vectros-ai/sdk';
 import type { ToolFactory, ToolResult } from './types.js';
+import { incompleteNotice, type Page } from '../paging.js';
 import { toolError } from './errors.js';
 
 // ~8k tokens per record; mirrors record_get's / document_get's truncation cap.
@@ -48,7 +49,8 @@ const recordBatchGet: ToolFactory = ({ client, log }) => ({
     'the same hydration record_get gives a single id. Use this instead of N record_get calls when you ' +
     "already hold several ids (e.g. a page of record_query/hybrid_search results). Any id you can't " +
     'access is silently omitted from `data`; the response also returns `missingIds` — every requested ' +
-    "id not present in `data` — so you can tell a partial result from a complete one. As with record_get, " +
+    "id not present in `data` — so you can tell a partial result from a complete one. With " +
+    "`incompleteResults: true`, an id in `missingIds` may be one you can read. As with record_get, " +
     'an oversized payload is truncated into a labelled `payloadPreview` rather than shipped whole.',
   inputSchema,
   // A pure read — never creates, modifies, or deletes anything server-side.
@@ -79,7 +81,7 @@ const recordBatchGet: ToolFactory = ({ client, log }) => ({
         { tool: 'record_batch_get', requested: ids.length, returned: data.length, missing: missingIds.length },
         'record_batch_get ok',
       );
-      return { content: [{ type: 'text', text: JSON.stringify({ data, missingIds }, null, 2) }] };
+      return { content: [{ type: 'text', text: JSON.stringify({ data, missingIds, ...incompleteNotice(response as Page<unknown>) }) }] };
     } catch (err) {
       log.warn({ tool: 'record_batch_get', idsCount: ids?.length, err: String(err) }, 'record_batch_get failed');
       return toolError('record_batch_get', err);

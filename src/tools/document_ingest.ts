@@ -240,7 +240,7 @@ const inputSchema = {
     .record(z.string(), z.unknown())
     .optional()
     .describe(
-      'The document\'s structured data — a flat key/value object. With `schemaId`, declared fields are validated ' +
+      'The document\'s structured data — a flat key/value object. With `schemaId`, declared fields (see `list_schemas` with `recordType`) are validated ' +
         'and lookup fields indexed; undeclared keys pass through as free-form and are searchable via the ' +
         'hybrid_search `filters` param. Without a schema it is stored as free-form metadata. Every number must ' +
         'fall within the signed 64-bit range — send a larger whole number as a STRING (stored exactly, ' +
@@ -261,9 +261,20 @@ const inputSchema = {
         'true), fixed at ingest. true keeps the extracted text retrievable via document_get(includeText:true) ' +
         'and usable by document_ask; false discards it once indexing completes — search still works and the ' +
         'original file remains downloadable, but includeText returns textAvailable:false and document_ask is ' +
-        'unavailable. NOT accepted with `text`: a text-ingested body is the document itself and is ALWAYS ' +
+        'unavailable. false also turns OCR off, so a scanned PDF or an image gets no searchable text. NOT accepted with `text`: a text-ingested body is the document itself and is ALWAYS ' +
         'retained, so the backend has no storeText knob on the text path — passing it with `text` is rejected ' +
         'rather than silently ignored.',
+    ),
+  ocr: z
+    .enum(['on', 'off'])
+    .optional()
+    .describe(
+      'FILE MODE ONLY. Whether scanned PDF pages, or a file that is itself a JPEG, PNG or TIFF image, are read with OCR, at ' +
+        '0.5 credits per page, blank pages included. Omit to use the document type\'s `ocr`; when the type sets none, it is `on` ' +
+        'for a document that is indexed, and `off` with indexMode NONE or storeText:false. `on` with storeText:false is refused ' +
+        '(400). Fixed when the document is created: a re-upload to the same document keeps the stored choice, whatever you pass. ' +
+        'At most 500 pages per document are read with OCR; a JPEG or PNG over 10 MiB is not read. Needs API 1.1.0 or later. ' +
+        'NOT accepted with `text`.',
     ),
 
   // File upload mode (mutually exclusive with text; stdio-transport-only):
@@ -287,8 +298,8 @@ const inputSchema = {
       'Media type of the file (e.g. "application/pdf"). Inferred from the filePath extension if omitted. The upload is ' +
         'signed for this type as the server stores it (normalized, so it can differ from the type you give). The tool sends ' +
         'the stored type. It does not decide extraction: text is extracted from document formats (text, CSV, Markdown, JSON, YAML, HTML, XML, PDF, RTF, Office, ' +
-        'OpenDocument, EPUB, e-mail), detected from the file\'s content. Audio, video, images and archives are stored ' +
-        'but not read: their extraction.outcome is NOT_EXTRACTED, as is any file over 51,000,000 bytes. Over 51,000,000 bytes, ' +
+        'OpenDocument, EPUB, e-mail), detected from the file\'s content. Audio, video, archives, and images other than JPEG, PNG and TIFF are stored ' +
+        'but not read: their extraction.outcome is NOT_EXTRACTED, as is any other file over 51,000,000 bytes. Over 51,000,000 bytes, ' +
         'the API refuses (400) a file whose type is a document format or unrecognized: set fileType for an image, audio, video ' +
         'or archive file whose extension does not say what it is.',
     ),
@@ -326,8 +337,10 @@ const documentIngest: ToolFactory = ({ client, log, transport, ingestRoot, apiKe
     '  • File mode: pass `filePath` (local path on the MCP server\'s host machine). STDIO-TRANSPORT ONLY — ' +
     'rejected on HTTP transport. MCP server reads the bytes, requests a presigned upload URL, and PUTs them. ' +
     'Returns when the upload is accepted (indexStatus: PENDING_INDEX); poll `document_get` until indexStatus ' +
-    'is terminal: INDEXED, SKIPPED (no indexable text: `extraction.outcome` says why, e.g. NO_TEXT for a ' +
-    'scanned page, NOT_EXTRACTED for audio, video, an image or an archive), STORED (indexMode NONE) or FAILED. EXCEPTION — re-ingesting file mode against an externalId that already has a document ' +
+    'is terminal: INDEXED, SKIPPED (no indexable text: `extraction.outcome` says why, e.g. NO_TEXT_AFTER_OCR ' +
+    'when OCR finds none, NOT_EXTRACTED for audio, video or an archive), STORED (indexMode NONE) or FAILED. ' +
+    'By default, scanned PDFs, scanned pages in a PDF, and JPEG, PNG or TIFF images are read with OCR at 0.5 credits per page, blank pages ' +
+    'included; pages with their own text are not. With indexMode NONE, scans and images are read only when `ocr` is `on`, here or on the document\'s type. To avoid the charge, pass `storeText:false` or `ocr: "off"` when you create the document: the scan is then stored without being read. A re-upload keeps the choice made then. EXCEPTION — re-ingesting file mode against an externalId that already has a document ' +
     '(response `created:false`): the file body is replaced by ANY such re-ingest, whether or not `upsert` was ' +
     'set (`upsert` there only additionally applies `payload` and the file name as the title to the matched document). The document ' +
     'keeps serving the OLD file\'s bytes until the new one is adopted, and indexStatus already reads INDEXED ' +
@@ -353,6 +366,7 @@ const documentIngest: ToolFactory = ({ client, log, transport, ingestRoot, apiKe
     'indexMode defaults to HYBRID for untyped documents (omit to inherit a bound schema\'s default). ' +
     'storeText is a FILE-MODE knob (default true): false discards the uploaded file\'s extracted text ' +
     'after indexing (search + file download keep working; text retrieval and document_ask do not). ' +
+    'A later edit can drop the text from search if the file cannot be read again. ' +
     'Text-mode bodies are always retained, so storeText is not accepted with `text`.',
   inputSchema,
   // Creates by default, idempotent ONLY when the caller supplies `externalId` (optional,
@@ -422,6 +436,13 @@ const documentIngest: ToolFactory = ({ client, log, transport, ingestRoot, apiKe
       );
     }
 
+    if (text && args.ocr !== undefined) {
+      return toolError(
+        'document_ingest',
+        new Error('`ocr` is not supported with `text`: only the pages of an uploaded file are read with OCR. Omit it, or use `filePath` mode.'),
+      );
+    }
+
     const common = {
       folderId: args.folderId as string | undefined,
       payload: args.payload as Record<string, unknown> | undefined,
@@ -488,7 +509,7 @@ const documentIngest: ToolFactory = ({ client, log, transport, ingestRoot, apiKe
           'document_ingest text ok',
         );
         return {
-          content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
+          content: [{ type: 'text', text: JSON.stringify(result) }],
         };
       }
 
@@ -546,6 +567,8 @@ const documentIngest: ToolFactory = ({ client, log, transport, ingestRoot, apiKe
         size: bytes.length,
         indexMode,
         storeText: storeTextFile,
+        // Absent means the type's choice or the API's default, so it is never filled in here.
+        ocr: args.ocr as 'on' | 'off' | undefined,
         ...common,
       };
       // With `upsert` the API writes `payload` and the title while it answers this request, so when the ownership is to be
@@ -630,7 +653,10 @@ const documentIngest: ToolFactory = ({ client, log, transport, ingestRoot, apiKe
             'indexStatus is FAILED (unless it was FAILED before this call: then wait for extraction). ' +
             'Allow more than 15 minutes; if fileItemId has not changed by then, indexFailure.code ' +
             'SUBSCRIPTION_LIMIT_EXCEEDED means the new file was refused. Request any download URL again ' +
-            'after fileItemId changes: an earlier one can stop working before its downloadExpires.'
+            'after fileItemId changes: an earlier one can stop working before its downloadExpires.' +
+            (args.ocr !== undefined || args.storeText !== undefined
+              ? ' `ocr` and `storeText` keep the values this document was created with: the ones you passed were not applied.'
+              : '')
           : 'File uploaded; indexing is asynchronous. Poll document_get(id) until indexStatus is INDEXED, ' +
             'SKIPPED (no indexable text; see extraction.outcome), STORED or FAILED.';
 
@@ -638,15 +664,11 @@ const documentIngest: ToolFactory = ({ client, log, transport, ingestRoot, apiKe
         content: [
           {
             type: 'text',
-            text: JSON.stringify(
-              {
-                ...upload,
-                indexStatus: 'PENDING_INDEX',
-                _note: note,
-              },
-              null,
-              2,
-            ),
+            text: JSON.stringify({
+              ...upload,
+              indexStatus: 'PENDING_INDEX',
+              _note: note,
+            }),
           },
         ],
       };

@@ -25,7 +25,7 @@ import { createMcpHandler } from '@modelcontextprotocol/server';
 import { VectrosMCPServer, protocolServerOf, type VectrosMCPServerOptions } from './server.js';
 import { drainRequest, handlerErrorLevel, toWebRequest, writeWebResponse } from './transport/node-web.js';
 import type { ConnectorIdentity } from './connector-identity.js';
-import { createLogger, type Logger } from './log.js';
+import { contentFreeLogger, createLogger, type Logger } from './log.js';
 
 /**
  * The logger of a request server the host gives none: built once and shared, since a logger holds no request data and
@@ -141,7 +141,7 @@ export async function handleHostedMcpRequest(req: IncomingMessage, res: ServerRe
   // error is never dropped. A request the client got wrong (answered 4xx) is routine, since some clients send one on
   // every new connection, so it is debug; a server-side failure is warn.
   if (handlerError) {
-    const log = serverOpts.logger ?? defaultLogger();
+    const log = contentFreeLogger(serverOpts.logger ?? defaultLogger());
     log[handlerErrorLevel(status)]({ err: String(handlerError), status }, 'hosted MCP handler reported an error');
   }
 }

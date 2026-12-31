@@ -19,7 +19,7 @@ import { z } from 'zod';
 
 import { parseApiKey, warnOnSuboptimalKey } from './auth.js';
 import { BUILD_INFO } from './build-info.js';
-import { createLogger, type Logger } from './log.js';
+import { contentFreeLogger, createLogger, type Logger } from './log.js';
 import { resolveIdentity } from './identity.js';
 import { connectorIdentityText, type ConnectorIdentity, type ConnectorIdentityText } from './connector-identity.js';
 import { validateBaseUrl } from './base-url.js';
@@ -213,7 +213,8 @@ export class VectrosMCPServer {
       throw new Error('toolNameHeader must be an X- header name: letters, digits and hyphens, at most 64 characters.');
     }
     // A request-scoped server takes its debug setting from the host's logger, never from the environment.
-    this.log = opts.logger ?? createLogger(requestScoped ? { debug: false } : {});
+    // Its lines carry no caller data (contentFreeLogger).
+    this.log = requestScoped ? contentFreeLogger(opts.logger ?? createLogger({ debug: false })) : (opts.logger ?? createLogger({}));
     // Setup lines repeat on every request of a hosted server, so they are debug there.
     const setup = (obj: object, msg: string) => (requestScoped || perRequest ? this.log.debug(obj, msg) : this.log.info(obj, msg));
 

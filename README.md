@@ -44,12 +44,13 @@ Install the CLI globally first. The server reads your key through it every time 
 
 ```bash
 npm install -g @vectros-ai/cli
+vectros login
 vectros bootstrap --tenant live
 ```
 
 You pick what to set up (a blank read-only credential, or a **blueprint**
-like task tracking) and sign in once with a token from the
-developer portal. The command then:
+like task tracking) and use the `vectros login` session you
+just made. The command then:
 
 - mints a scoped `ssk_*` for **this machine** (independently rotatable),
 - creates the matching AccessProfile — **data-plane only**; the command
@@ -76,11 +77,10 @@ vectros access grant --principal me --context <context-id> --tenant live --role 
 Blueprints that ship a human role (e.g. `agentic-sdlc`'s `editor`) let you use
 `--role`; otherwise grant inline scopes with `--actions records:r,search:r,…`.
 
-For scripted / agent use, set the sign-in token in the environment and skip
-the prompts:
+For scripted or agent use, sign in once with `vectros login` on the same machine, then pass `--yes`:
 
 ```bash
-VECTROS_BOOTSTRAP_TOKEN=… vectros bootstrap --tenant live \
+vectros bootstrap --tenant live \
   --blueprint task-management --yes
 ```
 
@@ -117,9 +117,8 @@ env = { VECTROS_API_KEY = "ssk_live_..." }
 
 What this server deliberately does *not* do:
 
-- **There's a human step.** Bootstrap needs a developer-portal sign-in / bridge
-  token. One command, but a person signs in — there is no fully unattended
-  provisioning.
+- **Bootstrap needs a person to sign in once with `vectros login`.** Later runs on that machine reuse
+  the sign-in until it expires.
 - **Web access comes through your agents.** The server itself makes no call to the web:
   Vectros is the memory, not the browser. `agent_run` on a stored agent whose definition
   lists `web_search` can search the web, and one that lists `web_fetch` can fetch a page
@@ -272,7 +271,7 @@ resolves to its main repo's `.mcp.json` — add and open from the same project.
 
 | Tool | What it does |
 |---|---|
-| `list_schemas` | List the record-schema catalog the credential can see (filter by `surface` or resolve one by `recordType`). Makes `record_query` / `record_create` discoverable. |
+| `list_schemas` | List the types the credential can see, with a short description, field names, field types and lookup fields (filter by `surface`). Pass `recordType` for one type's full definition. Makes `record_query` / `record_create` discoverable. |
 | `record_query` | Query records by lookup field — equality (`value`), range, or prefix, with `asc`/`desc` ordering and an optional `sortFrom`/`sortTo` window — or list mode, choosing one of `type`, `folderId` (every record in a folder, any type — combine with `type` to narrow), or `recent` (the account-wide recently-updated feed across all types), then optionally filtering the first two by ownership. Also supports composite equality across 2-3 fields (`values`), but only against a lookup the *schema* declares over those fields together (see `list_schemas`) — not any two fields you pick. |
 | `record_aggregate` | Count the records of a type on the server, optionally narrowed by a lookup match or by owner, with `sum`, `min`, `max`, `avg` of a field and a count grouped by a field. Exact, or a lower bound with `complete: false` and a `nextCursor` to continue from; never an estimate. To combine continued calls, add counts, and add `sum` as decimals (a decimal string); group counts add up exactly only while every call returned `groups.complete: true`, since each call lists at most 100 values. Fields must be kept inline by the schema and not be sensitive. Each call is billed as one read for each started 1,000 records it examines or each started 1 MB of data it processes, whichever is larger, and at least one. With an owner filter (`userId` or `scope`), the records examined include the owner's records of other types. |
 | `record_get` | Fetch one record by id, including its full payload (large payloads truncated to protect the agent context window). |
@@ -286,7 +285,7 @@ resolves to its main repo's `.mcp.json` — add and open from the same project.
 
 | Tool | What it does |
 |---|---|
-| `document_ingest` | Create a document — inline text body OR local file upload (file mode is stdio-transport only). Idempotent by `externalId`; optional `schemaId` + `payload` for a typed, lookup-queryable document. An `externalId` with no `schemaId` is refused unless you also pass `confirmUntyped: true`. |
+| `document_ingest` | Create a document — inline text body OR local file upload (file mode is stdio-transport only). Idempotent by `externalId`; optional `schemaId` + `payload` for a typed, lookup-queryable document. An `externalId` with no `schemaId` is refused unless you also pass `confirmUntyped: true`. Scanned pages, and JPEG, PNG and TIFF images, are read with OCR by default when the document is indexed (API 1.1.0 or later), unless the document type sets `ocr: off`. Each page read costs 0.5 credits, blank pages included; pass `ocr: "off"` when you create the document to turn it off. A re-upload keeps the choice made then. |
 | `document_query` | Query documents by lookup field (equality / range / prefix, with `asc`/`desc` ordering) or list mode (filter by `type`, folder and ownership). The `type` list filter applies page by page: a page can be short or empty while `nextCursor` is set, so keep paging before concluding there are none, or use `hybrid_search` with `typeName` for a large collection. Lookup arguments without `field`, and an empty `type`, are refused. |
 | `document_get` | Fetch a document by id (metadata incl. lifecycle `status` + processing `indexStatus`; optional text truncated at ~8K tokens; optional presigned `downloadUrl` for file-backed documents — always forces a download, never inline rendering, regardless of file type). |
 | `document_update` | Patch a document's metadata / typed payload (deep-merged); archive/restore via `status` (`ARCHIVED` soft-retracts from search, `ACTIVE` restores); optimistic concurrency via `expectedVersion`. |
@@ -314,16 +313,16 @@ resolves to its main repo's `.mcp.json` — add and open from the same project.
 | Tool | What it does |
 |---|---|
 | `agent_list` | List the stored agents (running one needs `runs:c`), as each one's `id`, `name`, `description`, `latestVersion` and `status` (paginated via `nextCursor`; retired and purged agents only with `includeRetired`), in your credential's own app context, the one `agent_run` runs in. Needs `runs:c` or `agents:r`; a `runs:c` grant that names agents (`runs:c:<agent>`) lists only those. Read-only. |
-| `agent_run` | Run a stored agent on one `input` and return its answer: `{ runId, agentId, agentVersion, status, terminal, reason, errorCode, text, toolCalls, charged }`; `charged` carries the run's charge and refund in milli-cents (1 cent = 1000). `maxInferenceCents` caps the run's model cost (it can only lower the agent's own budget) and `readOnly` refuses every tool call that would change data. The run's tool calls act as you, with your permissions, and only through the tools the agent lists. Progress notifications keep the call alive while the run works (for a client that resets its timeout on progress); cancelling the call cancels the run once it is named. The server itself makes no call to the web; a stored agent can search the web when its definition lists `web_search`, and fetch a page when it lists `web_fetch` and your tenant's owner has switched that on. Billed, and flagged destructive so your MCP client asks before it runs. Needs `runs:c`. |
+| `agent_run` | Run a stored agent on one `input` and return its answer: `{ runId, agentId, agentVersion, status, terminal, reason, errorCode, text, toolCalls, charged }`; `charged` carries the run's charge and refund in milli-cents (1 cent = 1000). `maxInferenceCents` caps the run's model cost (it can only lower the agent's own budget, and is not accepted for an agent on your own provider) and `readOnly` refuses every tool call that would change data. The run's tool calls act as you, with your permissions, and only through the tools the agent lists. Progress notifications keep the call alive while the run works (for a client that resets its timeout on progress); cancelling the call cancels the run once it is named. The server itself makes no call to the web; a stored agent can search the web when its definition lists `web_search`, and fetch a page when it lists `web_fetch` and your tenant's owner has switched that on. Billed, and flagged destructive so your MCP client asks before it runs. Needs `runs:c`. |
 | `run_get` | Read one run by id: `status`, `terminal`, `reason`, `errorCode`, its tool calls (never their arguments or results) and `usage`. Use it when `agent_run` returns `terminal: false`. Needs `runs:r`, which `runs:c` does not include. Read-only. |
 
 **Running agents.** The three agent tools are registered by default, like every other tool, so **after upgrading,
 an existing install (including `npx -y @vectros-ai/mcp-server`) offers them with no config change**, and one of
 them, `agent_run`, **spends money and can change data**: it starts a billed run whose tool calls act with your
-permissions. It is marked destructive, so an MCP client that honours tool annotations asks you before it runs; to
+permissions. It is marked destructive, so an MCP client that honors tool annotations asks you before it runs; to
 leave it out, use `VECTROS_MCP_TOOLS` below. A run is billed: its
 model calls against your inference balance (a prepaid account reserves the budget when the run starts and returns
-what was not used), and a fee per run, tool calls and run time against your plan. Three things on the platform side
+what was not used) or by your own provider, for an agent that runs on it, and a fee per run, tool calls and run time against your plan. Three things on the platform side
 decide whether a call can start a run at all:
 
 1. **The credential needs the `runs:c` scope for the agent.** A bare `runs:c` covers every agent; `runs:c:<agent>` covers that
@@ -355,7 +354,7 @@ connection, a timeout, a `408` or a `5xx`) may still have started a run, so its 
 
 **Cancelling and long runs.** Cancelling the call cancels the run once the run is named (the response names it
 almost at once; a cancel that arrives earlier waits for the name). If the start itself then fails, nothing could be
-cancelled: retry with the key the error names to find the run. Progress notifications are sent only when the MCP
+canceled: retry with the key the error names to find the run. Progress notifications are sent only when the MCP
 client supplies a `progressToken` with the call, and they keep a long call alive only for a client that resets its
 request timeout on progress; a client with a fixed timeout ends the call (and so the run) when it expires. A result with `terminal: false` arrived before the run ended: read the run with `run_get` until
 `terminal` is true. `run_get` returns the run as the API reports it and never returns the answer text.
@@ -418,7 +417,7 @@ Two read-only resources for ambient context (no tool call required):
 
 | URI | What it returns |
 |---|---|
-| `vectros://schemas` | Same payload as `list_schemas`. Lets the agent preload schemas into context for ambient discovery. |
+| `vectros://schemas` | Same payload as `list_schemas` without arguments. Lets the agent preload schemas into context for ambient discovery. |
 | `vectros://identity` | Same payload as `current_identity`. Lets the agent self-describe without spending a tool call. |
 
 ## Recommended credential
@@ -683,7 +682,7 @@ Tool calls hit the same per-minute rate limits as any API client; the
 rather than blind-retrying. `rag_ask` and `document_ask` can also return `429` with `errorCode: BALANCE_BUSY` (your pre-paid
 balance is momentarily busy with your other concurrent requests: not a rate limit and not a shortage, so do not top up;
 retry shortly) or `503` with `errorCode: BALANCE_UNAVAILABLE` (a temporary fault interrupted the balance step; also not a
-shortage; retry shortly). A `402` from any tool means the balance is short (`INSUFFICIENT_BALANCE`) or the plan's usage limit is reached (`SUBSCRIPTION_LIMIT_EXCEEDED`). A `503` with no `errorCode` on a call that names a `providerAlias` means the platform cannot open the stored provider key: retry shortly, and enter the key again in the developer portal if it persists. The tool returns the message, `errorCode` and
+shortage; retry shortly). A `402` from any tool means the balance is short (`INSUFFICIENT_BALANCE`) or the plan's usage limit is reached or the plan does not include the model (both `SUBSCRIPTION_LIMIT_EXCEEDED`), or, for `agent_run`, the agent's spending cap is reached (`AGENT_BUDGET_EXHAUSTED`). A `503` with no `errorCode` on a call that names a `providerAlias` means the platform cannot open the stored provider key: retry shortly, and enter the key again in the developer portal if it persists. The tool returns the message, `errorCode` and
 `requestId`, not the `Retry-After` header. The guide also lists
 the per-plan limits.
 

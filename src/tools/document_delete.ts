@@ -31,7 +31,7 @@ const documentDelete: ToolFactory = ({ client, log }) => ({
       await client.documents.deleteDocument({ id: documentId });
       log.debug({ tool: 'document_delete', documentId }, 'document_delete ok');
       return {
-        content: [{ type: 'text', text: JSON.stringify({ deleted: true, id: documentId }, null, 2) }],
+        content: [{ type: 'text', text: JSON.stringify({ deleted: true, id: documentId }) }],
       };
     } catch (err) {
       log.warn({ tool: 'document_delete', documentId, err: String(err) }, 'document_delete failed');

@@ -309,31 +309,36 @@ test('hybrid_search enforces a per-response byte budget and flags truncation', a
   assert.equal(body.returnedResults, body.results.length);
 });
 
-test('hybrid_search flags hasMore when totalResults exceeds this page (offset + returned)', async () => {
-  // Page 1: 3 hits returned, but the matching pool is 12 → more remain.
-  const page1 = searchClientReturning({
-    results: [{ documentId: 'd1' }, { documentId: 'd2' }, { documentId: 'd3' }],
-    totalResults: 12,
-    searchTimeMs: 2,
-  });
-  const b1 = parsedText(await hybridSearch({ client: page1, log }).handler({ query: 'q', limit: 3 }, {})) as Record<string, unknown>;
-  assert.equal(b1.hasMore, true, 'pool (12) > offset(0)+returned(3) → more remain');
+// One search whose answer is `result`; the parsed tool result.
+async function searchBody(result: Record<string, unknown>, args: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
+  const client = searchClientReturning({ searchTimeMs: 1, ...result });
+  return parsedText(await hybridSearch({ client, log }).handler({ query: 'q', ...args }, {})) as Record<string, unknown>;
+}
 
-  // With an offset that reaches the pool end, no more remain.
-  const page2 = searchClientReturning({
-    results: [{ documentId: 'd11' }, { documentId: 'd12' }],
-    totalResults: 12,
-    searchTimeMs: 2,
-  });
-  const b2 = parsedText(await hybridSearch({ client: page2, log }).handler({ query: 'q', limit: 3, offset: 10 }, {})) as Record<string, unknown>;
-  assert.equal(b2.hasMore, undefined, 'offset(10)+returned(2) reaches the pool (12) → hasMore not set');
+test('hybrid_search passes on the hasMore of the API, whatever totalResults says', async () => {
+  const results = [{ documentId: 'd1' }, { documentId: 'd2' }, { documentId: 'd3' }];
+  assert.equal((await searchBody({ results, totalResults: 12, hasMore: false })).hasMore, false, 'a larger totalResults does not make it true');
+  assert.equal((await searchBody({ results, totalResults: 3, hasMore: true })).hasMore, true, 'a smaller totalResults does not make it false');
+  assert.equal((await searchBody({ results: [], totalResults: 12, hasMore: false }, { offset: 20 })).hasMore, false, 'an empty page');
 });
 
-test('hybrid_search does not fabricate hasMore when the backend omits totalResults', async () => {
-  // No totalResults on the response → pool size unknown → never assert a more-remains signal.
-  const client = searchClientReturning({ results: [{ documentId: 'd1' }], searchTimeMs: 1 });
-  const body = parsedText(await hybridSearch({ client, log }).handler({ query: 'q' }, {})) as Record<string, unknown>;
-  assert.equal(body.hasMore, undefined, 'hasMore is gated on a numeric totalResults');
+test('hybrid_search adds no hasMore when the API sends none and nothing was trimmed', async () => {
+  for (const extra of [{}, { totalResults: 12 }]) {
+    const body = await searchBody({ results: [{ documentId: 'd1' }], ...extra });
+    assert.ok(!('hasMore' in body), JSON.stringify(extra));
+  }
+});
+
+test('hybrid_search sets hasMore when it trimmed the page itself and the next offset can be requested', async () => {
+  // Each hit takes about half of the size budget, so the first one alone is returned.
+  const results = [1, 2, 3].map((n) => ({ documentId: `d${n}`, chunkText: 'x'.repeat(13_000) }));
+  const trimmed = await searchBody({ results, totalResults: 3 });
+  assert.equal(trimmed.truncated, true);
+  assert.equal(trimmed.returnedResults, 1);
+  assert.equal(trimmed.hasMore, true, 'no field from the API');
+  assert.equal((await searchBody({ results, hasMore: false }, { offset: 199 })).hasMore, true, 'next offset 200 is the last one accepted');
+  assert.equal((await searchBody({ results, hasMore: false }, { offset: 200 })).hasMore, false, 'next offset 201 is refused');
+  assert.ok(!('hasMore' in (await searchBody({ results }, { offset: 200 }))), 'a false is never made up');
 });
 
 test('hybrid_search forwards a raised limit up to the API max (50)', async () => {
@@ -2067,6 +2072,68 @@ test('document_ingest file mode forwards storeText (explicit false) and defaults
   }
 });
 
+test('document_ingest file mode forwards ocr, and leaves it out when the caller does', async () => {
+  const s = spy();
+  const client = {
+    documents: {
+      uploadDocument: async (args: unknown) => {
+        s.record('uploadDocument', args);
+        return { id: 'doc1', uploadUrl: 'https://x/y', created: true };
+      },
+    },
+  } as never;
+  const tmp = join(tmpdir(), `mcp-ocr-${process.pid}.pdf`);
+  await writeFile(tmp, 'file bytes');
+  try {
+    const tool = documentIngest({ client, log, ingestRoot: tmpdir() });
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async () => ({ ok: true, status: 200, text: async () => '' })) as never;
+    try {
+      for (const ocr of ['on', 'off', undefined]) await tool.handler({ title: 'F', filePath: basename(tmp), ocr }, {});
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+    const sent = s.calls.filter((c) => c.method === 'uploadDocument').map((c) => (c.args as { ocr?: string }).ocr);
+    assert.deepEqual(sent, ['on', 'off', undefined], 'an omitted ocr leaves the choice to the type and the API');
+  } finally {
+    await unlink(tmp);
+  }
+});
+
+test('document_ingest says that a re-upload keeps the stored ocr and storeText, only when one was passed', async () => {
+  let created = false;
+  const client = { documents: { uploadDocument: async () => ({ id: 'doc1', uploadUrl: 'https://x/y', created }) } } as never;
+  const tmp = join(tmpdir(), `mcp-ocr-note-${process.pid}.pdf`);
+  await writeFile(tmp, 'file bytes');
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = (async () => ({ ok: true, status: 200, text: async () => '' })) as never;
+  try {
+    const tool = documentIngest({ client, log, ingestRoot: tmpdir() });
+    const note = async (extra: Record<string, unknown>) =>
+      JSON.parse((await tool.handler({ title: 'F', filePath: basename(tmp), ...extra }, {})).content[0].text)._note as string;
+    assert.match(await note({ ocr: 'off' }), /were not applied/);
+    assert.match(await note({ storeText: false }), /were not applied/);
+    assert.doesNotMatch(await note({}), /were not applied/);
+    created = true;
+    assert.doesNotMatch(await note({ ocr: 'off' }), /were not applied/, 'a new document takes the choice');
+  } finally {
+    globalThis.fetch = origFetch;
+    await unlink(tmp);
+  }
+});
+
+test('document_ingest text mode REJECTS ocr and calls nothing', async () => {
+  const s = spy();
+  const client = { documents: { ingestDocument: async (args: unknown) => (s.record('ingestDocument', args), { id: 'doc1' }) } } as never;
+  const tool = documentIngest({ client, log });
+  for (const ocr of ['on', 'off']) {
+    const r = await tool.handler({ title: 'X', text: 'body', ocr }, {});
+    assert.equal(r.isError, true, `ocr:${ocr} with text must be an error`);
+    assert.match(r.content[0].text, /ocr.*not supported with.*text/i);
+  }
+  assert.equal(s.calls.length, 0);
+});
+
 test('document_ingest rejects when neither text nor filePath given', async () => {
   const tool = documentIngest({ client: {} as never, log });
   const r = await tool.handler({ title: 'X' }, {});
@@ -2652,7 +2719,7 @@ test('document_update forwards status (archive → restore) and omits it when ab
   assert.ok(!r.isError);
   const archived = s.calls[0].args as Record<string, unknown>;
   assert.equal(archived.status, 'ARCHIVED', 'archive forwarded as the lifecycle status');
-  assert.match(r.content[0].text, /"status": "ARCHIVED"/, 'updated status surfaced in the tool result');
+  assert.equal((parsedText(r) as { status?: string }).status, 'ARCHIVED', 'updated status surfaced in the tool result');
 
   await tool.handler({ documentId: 'doc1', status: 'ACTIVE' }, {});
   const restored = s.calls[1].args as Record<string, unknown>;
@@ -3668,6 +3735,114 @@ test('record_query rejects list-mode selectors on a LOOKUP rather than ignoring 
   assert.equal(s.calls.length, 0, 'neither may reach the SDK');
 });
 
+const ignoredByLookup = (names: string) =>
+  `These filters apply to a list, not to a lookup ('field'), which would ignore them: ${names}. ` +
+  'Drop `field` to list, or drop these to look up.';
+
+/** Both query tools over a client that records every call, and the filters each tool's lookup refuses. */
+function queryTools() {
+  const s = spy();
+  const answer = (name: string) => async (args: unknown) => (s.record(name, args), { data: [], nextCursor: null });
+  const client = {
+    records: { listRecords: answer('list'), lookupRecordsByBody: answer('lookup') },
+    documents: { listDocuments: answer('list'), lookupDocumentsByBody: answer('lookup') },
+  } as never;
+  return {
+    s,
+    tools: [
+      { name: 'record_query', tool: recordQuery({ client, log }), filters: { userId: 'usr_1', scope: 'org:o1' } },
+      { name: 'document_query', tool: documentQuery({ client, log }), filters: { folderId: 'fld_1', userId: 'usr_1', scope: 'org:o1' } },
+    ] as const,
+  };
+}
+const LOOKUP = { type: 't', field: 'externalId', value: 'x' };
+
+test('a lookup refuses each list filter it would ignore, naming only those given, and sends nothing', async () => {
+  const { s, tools } = queryTools();
+  for (const { name, tool, filters } of tools) {
+    const entries = Object.entries(filters);
+    // Every combination of one filter or more.
+    for (let mask = 1; mask < 1 << entries.length; mask++) {
+      const given = entries.filter((_, i) => mask & (1 << i));
+      const r = await tool.handler({ ...LOOKUP, ...Object.fromEntries(given) }, {});
+      assert.equal(r.isError, true, `${name} ${given.join(' ')}`);
+      const text = r.content[0]!.text;
+      assert.ok(text.includes(ignoredByLookup(given.map(([k]) => k).join(', '))), text);
+    }
+  }
+  assert.equal(s.calls.length, 0);
+});
+
+test('an empty list filter counts as not given: the lookup is sent without it', async () => {
+  const { s, tools } = queryTools();
+  for (const { name, tool, filters } of tools) {
+    const empty = Object.fromEntries(Object.keys(filters).map((k) => [k, '']));
+    const r = await tool.handler({ ...LOOKUP, ...empty }, {});
+    assert.ok(!r.isError, name);
+    const call = s.calls.at(-1)!;
+    assert.equal(call.method, 'lookup');
+    for (const k of ['folderId', 'userId', 'scope']) assert.ok(!(k in (call.args as object)), `${name} ${k}`);
+  }
+  assert.equal(s.calls.length, 2);
+});
+
+test('a lookup with one empty and one real list filter is refused, naming only the real one', async () => {
+  const { s, tools } = queryTools();
+  for (const { name, tool } of tools) {
+    const r = await tool.handler({ ...LOOKUP, userId: '', scope: 'org:o1' }, {});
+    assert.equal(r.isError, true, name);
+    assert.ok(r.content[0]!.text.includes(ignoredByLookup('scope')), r.content[0]!.text);
+  }
+  assert.equal(s.calls.length, 0);
+});
+
+test('a lookup refuses its list filters before it checks the rest of the lookup', async () => {
+  const { s, tools } = queryTools();
+  for (const { name, tool } of tools) {
+    const r = await tool.handler({ field: 'externalId', userId: 'usr_1' }, {});
+    assert.equal(r.isError, true, name);
+    assert.ok(r.content[0]!.text.includes(ignoredByLookup('userId')), r.content[0]!.text);
+  }
+  assert.equal(s.calls.length, 0);
+});
+
+test('record_query keeps its own refusal of folderId and recent, and gives it first', async () => {
+  const { s, tools } = queryTools();
+  for (const selector of [{ folderId: 'fld_1' }, { recent: true }]) {
+    const r = await tools[0].tool.handler({ ...LOOKUP, ...selector, userId: 'usr_1' }, {});
+    assert.equal(r.isError, true);
+    assert.match(r.content[0]!.text, /'folderId' and 'recent' are list-mode selectors/);
+    assert.doesNotMatch(r.content[0]!.text, /These filters apply to a list/);
+  }
+  assert.equal((await tools[0].tool.handler({ ...LOOKUP, folderId: '' }, {})).isError, true, 'an empty folderId is refused as before');
+  assert.equal(s.calls.length, 0);
+});
+
+test('a list still takes these filters and passes them on', async () => {
+  const { s, tools } = queryTools();
+  for (const { name, tool, filters } of tools) {
+    const r = await tool.handler({ type: 't', ...filters }, {});
+    assert.ok(!r.isError, name);
+    const call = s.calls.at(-1)!;
+    assert.equal(call.method, 'list');
+    for (const [k, v] of Object.entries(filters)) assert.equal((call.args as Record<string, unknown>)[k], v, `${name} ${k}`);
+  }
+  assert.equal(s.calls.length, 2);
+});
+
+test('a lookup without these filters is sent as before, with none of their names in the request', async () => {
+  const { s, tools } = queryTools();
+  for (const { name, tool } of tools) {
+    const r = await tool.handler({ ...LOOKUP, order: 'desc', startFrom: 'c1', limit: 7 }, {});
+    assert.ok(!r.isError, name);
+    const call = s.calls.at(-1)!;
+    assert.equal(call.method, 'lookup');
+    const sent = Object.fromEntries(Object.entries(call.args as Record<string, unknown>).filter(([, v]) => v !== undefined));
+    assert.deepEqual(sent, { ...LOOKUP, order: 'desc', startFrom: 'c1', limit: 7 });
+    for (const k of ['folderId', 'userId', 'scope']) assert.ok(!(k in (call.args as object)), `${name} ${k}`);
+  }
+});
+
 test('hybrid_search forwards sortBy and order, and defaults mode to TEXT when ordering', async () => {
   const s = spy();
   const client = {
@@ -3831,12 +4006,12 @@ test('hybrid_search with no query: ordered by a field, ordered by distance, or f
 test('hybrid_search: an ordered result is not flagged textLegEmpty, and truncation keeps its first hits in order', async () => {
   const big = 'x'.repeat(4000);
   const hits = Array.from({ length: 12 }, (_, i) => ({ id: `r${i}`, chunkText: big, textScore: 0 }));
-  const client = { search: { content: async () => ({ results: hits, totalResults: 12 }) } } as never;
+  const client = { search: { content: async () => ({ results: hits, totalResults: 12, hasMore: false }) } } as never;
   const r = await hybridSearch({ client, log }).handler({ query: 'q', sortBy: 'amount', typeName: 'invoice', limit: 12 }, {});
   const body = parsedText(r) as { results: Array<{ id: string }>; textLegEmpty?: boolean; truncated?: boolean; hasMore?: boolean };
   assert.equal(body.textLegEmpty, undefined);
   assert.equal(body.truncated, true);
-  assert.equal(body.hasMore, true);
+  assert.equal(body.hasMore, true, 'the trimmed hits can still be fetched');
   assert.deepEqual(body.results.map((h) => h.id), hits.slice(0, body.results.length).map((h) => h.id), 'a prefix of the order');
   // An unordered TEXT search with every textScore 0 is still flagged.
   const plain = await hybridSearch({ client: { search: { content: async () => ({ results: [{ id: 'a', textScore: 0 }] }) } } as never, log }).handler({ query: 'q', mode: 'TEXT' }, {});
@@ -3861,8 +4036,7 @@ test('hybrid_search: the order check runs before the scope check, and the descri
   const describe = (k: string) => (tool.inputSchema[k] as unknown as { description?: string }).description ?? '';
   const sortBy = describe('sortBy');
   for (const phrase of [/requires typeName/, /requires a \$near filter/, /HYBRID or SEMANTIC is refused/, /uniqueDocuments does not apply/, /incompleteResults:true/]) assert.match(sortBy, phrase);
-  assert.match(describe('requireComplete'), /instead of a result flagged incompleteResults/);
-  assert.match(describe('requireComplete'), /with filters and no query/);
+  assert.match(describe('requireComplete'), /Any other answer that would carry `incompleteResults: true` is refused with a `503`/);
   assert.match(describe('mode'), /TEXT when sortBy is given/);
   assert.match(describe('filters'), /\$near/);
   assert.match(describe('filters'), /radiusMeters/);

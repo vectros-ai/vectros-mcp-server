@@ -178,7 +178,7 @@ const recordAggregate: ToolFactory = ({ client, log }) => ({
     'exactly only while every call returned `groups.complete: true`; each call lists at most 100 values, so otherwise ' +
     'a summed count for one value is a lower bound. A field you aggregate or group by must be kept ' +
     'inline by the schema (a lookup field, a sortBy target, or a field marked filterable or inline) and must not be ' +
-    'sensitive. Each call is billed as one read for each started 1,000 records it examines or each started 1 MB of ' +
+    'sensitive; `list_schemas` with `recordType` shows this. Each call is billed as one read for each started 1,000 records it examines or each started 1 MB of ' +
     'data it processes, whichever is larger, and at least one. With an owner filter (`userId` or `scope`), the records examined include ' +
     "the owner's records of other types.",
   inputSchema,
@@ -192,7 +192,7 @@ const recordAggregate: ToolFactory = ({ client, log }) => ({
     try {
       const response = await client.records.aggregateRecords(request);
       log.debug({ tool: 'record_aggregate', type: request.type }, 'record_aggregate ok');
-      return { content: [{ type: 'text', text: JSON.stringify(response, null, 2) }] };
+      return { content: [{ type: 'text', text: JSON.stringify(response) }] };
     } catch (err) {
       log.warn({ tool: 'record_aggregate', type: request.type, err: String(err) }, 'record_aggregate failed');
       return toolError('record_aggregate', err);

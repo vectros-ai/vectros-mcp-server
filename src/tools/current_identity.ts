@@ -58,7 +58,7 @@ const currentIdentity: ToolFactory = ({ log, apiKey, environment, apiHeaders }) 
     try {
       const identity = await resolveIdentity({ log, apiKey, environment, headers: apiHeaders?.() });
       return {
-        content: [{ type: 'text', text: JSON.stringify(identity, null, 2) }],
+        content: [{ type: 'text', text: JSON.stringify(identity) }],
       };
     } catch (err) {
       log.warn({ tool: 'current_identity', err: String(err) }, 'current_identity failed');

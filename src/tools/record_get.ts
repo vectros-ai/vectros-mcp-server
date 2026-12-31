@@ -77,7 +77,7 @@ const recordGet: ToolFactory = ({ client, log }) => ({
         { tool: 'record_get', id: resolved.id, externalId, truncated: out.payloadTruncated === true },
         'record_get ok',
       );
-      return { content: [{ type: 'text', text: JSON.stringify(out, null, 2) }] };
+      return { content: [{ type: 'text', text: JSON.stringify(out) }] };
     } catch (err) {
       log.warn({ tool: 'record_get', id, externalId, type, err: String(err) }, 'record_get failed');
       return toolError('record_get', err);
